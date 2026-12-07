@@ -1,16 +1,10 @@
-import numpy as np
+﻿import numpy as np
 from .classes import DamageClass
 
-def create_binary_mask(label: np.ndarray, damage_class: DamageClass) -> np.ndarray:
-    """
-    Cria uma máscara binária para a classe de dano especificada.
 
-    Args:
-        label (np.ndarray): A label original.
-        damage_class (DamageClass): A classe de dano para a qual criar a máscara.
-
-    Returns:
-        np.ndarray: Máscara binária.
-    """
-    return (label == damage_class.value).astype(np.uint8)
-
+def create_binary_mask(label, damage_class=DamageClass.CRACK):
+    if damage_class not in (DamageClass.BACKGROUND, DamageClass.CRACK):
+        raise ValueError(f'Classe inválida: {damage_class}')
+    if not set(map(int, np.unique(label))).issubset({0, 1, 255}):
+        raise ValueError('Label deve conter valores binários 0/1 ou 0/255')
+    return (label != 0).astype(np.uint8) if damage_class == DamageClass.CRACK else (label == 0).astype(np.uint8)

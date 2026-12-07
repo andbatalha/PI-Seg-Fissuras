@@ -25,3 +25,4 @@ models/*.joblib
 # Cache Python
 __pycache__/
 *.pyc
+data/Cracks-4K/
