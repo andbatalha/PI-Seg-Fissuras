@@ -1,73 +1,42 @@
-from pathlib import Path
-
-import cv2
-from dataset.loader import load_image, load_label
+﻿"""Matplotlib views for binary ground truth and predictions."""
 import matplotlib.pyplot as plt
 import numpy as np
-import random
 
 
-DATASET_PATH = Path("data/BFDD")
-
-RGB_PATH = DATASET_PATH / "RGB"
-LABEL_PATH = DATASET_PATH / "Label"
-LABEL_COLOR_PATH = DATASET_PATH / "Label_color"
-
-
-def main():
-
-    # Escolhemos uma imagem do dataset
-    rgb_files = list(RGB_PATH.glob("*.JPG"))
-
-    rgb_file = random.choice(rgb_files)
-
-    # Pegamos apenas o nome, sem extensão
-    image_name = rgb_file.stem
-
-    # Procuramos os arquivos correspondentes
-    label_file = LABEL_PATH / f"{image_name}.png"
-    label_color_file = LABEL_COLOR_PATH / f"{image_name}.png"
-
-    # Carregamos as imagens
-    rgb = load_image(rgb_file)
-    label = load_label(label_file)
-    label_color = cv2.imread(str(label_color_file))
-
-    # OpenCV lê imagens coloridas como BGR.
-    # Matplotlib espera RGB.
-    rgb = cv2.cvtColor(rgb, cv2.COLOR_BGR2RGB)
-    label_color = cv2.cvtColor(
-        label_color,
-        cv2.COLOR_BGR2RGB
-    )
-
-    print(f"Imagem: {image_name}")
-    print(f"Valores da Label: {np.unique(label)}")
-
-    # Criamos a janela
-    plt.figure(figsize=(15, 5))
-
-    # Imagem original
-    plt.subplot(1, 3, 1)
-    plt.imshow(rgb)
-    plt.title("RGB")
-    plt.axis("off")
-
-    # Label numérica
-    plt.subplot(1, 3, 2)
-    plt.imshow(label)
-    plt.title("Label")
-    plt.axis("off")
-
-    # Label colorida
-    plt.subplot(1, 3, 3)
-    plt.imshow(label_color)
-    plt.title("Label Color")
-    plt.axis("off")
-
-    plt.tight_layout()
-    plt.show()
+def error_map(truth, prediction):
+    truth, prediction = np.asarray(truth), np.asarray(prediction)
+    if truth.shape != prediction.shape: raise ValueError('Dimensões de máscara incompatíveis')
+    result=np.zeros((*truth.shape,3),dtype=np.uint8)
+    result[(truth==1)&(prediction==1)]=(0,255,0)   # TP green
+    result[(truth==0)&(prediction==1)]=(255,0,0)   # FP red
+    result[(truth==1)&(prediction==0)]=(0,0,255)   # FN blue
+    return result
 
 
-if __name__ == "__main__":
-    main()
+def show_sample(image_rgb, truth, prediction=None, image_id='', intermediates=None, metrics=None):
+    columns=4 if prediction is not None else 2
+    extra=[]
+    if intermediates:
+        if any(intermediates.get(key) is not None for key in ('gaussian','clahe','otsu_mask')):
+            ordered=(('grayscale','Grayscale'),('gaussian','Gaussian'),('clahe','CLAHE'),
+                     ('otsu_mask','Máscara Otsu'),('contrast_mask','Máscara de contraste'),
+                     ('pre_postprocessing_mask','Antes da filtragem por área'))
+            for key,label in ordered:
+                if intermediates.get(key) is not None: extra.append((label,intermediates[key]))
+        else:
+            for key in ('preprocessed','pre_postprocessing_mask'):
+                if intermediates.get(key) is not None: extra.append((key,intermediates[key]))
+    fig,axes=plt.subplots(1,columns+len(extra),figsize=(5*(columns+len(extra)),5))
+    axes=np.atleast_1d(axes)
+    panels=[('Imagem RGB',image_rgb),('Ground truth',truth)]
+    if prediction is not None:
+        panels.extend([('Predição',prediction),('Mapa de erros (TP verde, FP vermelho, FN azul)',error_map(truth,prediction))])
+    panels.extend((name,value) for name,value in extra)
+    for axis,(title,data) in zip(axes,panels):
+        binary=data.ndim==2 and np.isin(data,(0,1)).all()
+        axis.imshow(data,cmap='gray' if data.ndim==2 else None,
+                    vmin=0 if binary else None,vmax=1 if binary else None)
+        axis.set_title(title);axis.axis('off')
+    title=image_id
+    if metrics: title+=' | '+' | '.join(f'{k}={v:.3f}' for k,v in metrics.items() if isinstance(v,(int,float)) and v is not None)
+    fig.suptitle(title);fig.tight_layout();plt.show()
