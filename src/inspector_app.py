@@ -342,6 +342,36 @@ def _overview(image_id, method, stored_row, inspected):
 
 
 def _show_differential_stage(container, key, title, pixels):
+    if key.startswith('e13_'):
+        options = {
+            'e13_contrast': ('coolwarm',-255,255,'Intensidade',None),
+            'e13_directional': ('viridis',0,255,'Contraste ponderado',None),
+            'e13_threshold': ('gray',-255 if pixels.min() < 0 else 0,255,'Intensidade',None),
+            'e13_angle': ('twilight',0,180,'Graus',[0,22.5,45,67.5,90,112.5,135,157.5]),
+            'e13_width': ('viridis',2,16,'Largura nominal em pixels',[3,7,15]),
+            'e13_votes': ('viridis',-.5,3.5,'Votos',[0,1,2,3]),
+            'e13_sato': ('viridis',0,None,'Resposta Sato (escala visual desta imagem)',None),
+            'e13_frangi': ('viridis',0,None,'Resposta Frangi (escala visual desta imagem)',None),
+        }
+        cmap, lo, hi, label, ticks = options[key]
+        fig, ax = plt.subplots()
+        view = ax.imshow(np.ma.masked_invalid(pixels),cmap=cmap,vmin=lo,vmax=hi)
+        fig.colorbar(view,ax=ax,label=label,ticks=ticks)
+        ax.set_title(title)
+        ax.axis('off')
+        container.pyplot(fig)
+        plt.close(fig)
+        return
+    if key.startswith('e12_'):
+        signed = key == 'e12_contrast'
+        fig, ax = plt.subplots()
+        view = ax.imshow(pixels, cmap='coolwarm' if signed else 'gray', vmin=-255 if signed else 0, vmax=255)
+        fig.colorbar(view, ax=ax, label='Intensidade na escala original')
+        ax.set_title(title)
+        ax.axis('off')
+        container.pyplot(fig)
+        plt.close(fig)
+        return
     if key == 'distance':
         finite = np.isfinite(pixels)
         if not finite.any():
@@ -543,6 +573,64 @@ def _branch_diagnostics(inspected):
         st.image(preview,caption='Laranja: região associada | Amarelo: amostras do ramo | Ciano: amostras locais de referência')
 
 
+def _aggressive_diagnostics(inspected):
+    from src.aggressive_segmentation import aggressive_metrics
+    stages = inspected['stages']
+    initial = stages['aggressive_stages']['initial']
+    final = inspected['prediction'] != 0
+    truth = inspected['truth'] != 0
+    added, removed = final & ~initial, initial & ~final
+    overlay = np.zeros((*initial.shape,3),np.uint8)
+    overlay[initial & final] = (255,255,255)
+    overlay[added & truth] = (0,255,0)
+    overlay[added & ~truth] = (255,165,0)
+    overlay[removed & truth] = (255,0,0)
+    overlay[removed & ~truth] = (0,100,255)
+    reference = 'candidata inicial' if stages['aggressive_group'] == 'B' else 'referência E10.1-B-02'
+    st.image(overlay,caption=f'Alterações em relação à {reference}. Branco: mantidos | Verde: TP adicionados | Laranja: FP adicionados | Vermelho: TP removidos | Azul: FP removidos')
+    st.json(aggressive_metrics(stages,truth,inspected['prediction']))
+
+
+def _resegmentation_diagnostics(inspected):
+    from src.adaptive_resegmentation import resegmentation_metrics
+    stages = inspected['stages']
+    data = stages['resegmentation']
+    initial, middle = data['initial'], data['intermediate']
+    final = inspected['prediction'] != 0
+    truth = inspected['truth'] != 0
+    for title, before, after in [('Ressegmentação',initial,middle),('Preenchimento',middle,final)]:
+        added, removed = after & ~before, before & ~after
+        overlay = np.zeros((*truth.shape,3),np.uint8)
+        overlay[before & after] = (255,255,255)
+        overlay[added & truth] = (0,255,0)
+        overlay[added & ~truth] = (255,165,0)
+        overlay[removed & truth] = (255,0,0)
+        overlay[removed & ~truth] = (0,100,255)
+        st.image(overlay, caption=f'{title} | Branco: mantidos | Verde: TP adicionados | Laranja: FP adicionados | Vermelho: TP removidos | Azul: FP removidos')
+    if data['fallback']:
+        reasons = {'empty_initial':'Máscara inicial vazia.', 'full_initial':'Máscara inicial preenchida.',
+                   'insufficient_seeds':'Amostras internas ou externas insuficientes.',
+                   'empty_marker':'Marcador de reconstrução vazio.'}
+        st.info(reasons[data['fallback']])
+    st.json(resegmentation_metrics(stages,truth,inspected['prediction']))
+
+
+def _directional_diagnostics(inspected):
+    from src.directional_segmentation import directional_metrics
+    stages = inspected['stages']
+    data = stages['directional']
+    truth = inspected['truth'] != 0
+    st.json(directional_metrics(stages,truth))
+    if 'reference' in data:
+        reference = data['reference']
+        added = data['final'] & ~reference
+        overlay = np.zeros((*truth.shape,3),np.uint8)
+        overlay[reference] = (255,255,255)
+        overlay[added & truth] = (0,255,0)
+        overlay[added & ~truth] = (255,165,0)
+        st.image(overlay,caption='Branco: E11-A-01 | Verde: TP acrescentados | Laranja: FP acrescentados')
+
+
 def _stages_tab(inspected):
     stages = inspected['stages']
     values = stages.get('diagnostic_values') or {}
@@ -550,6 +638,12 @@ def _stages_tab(inspected):
     if 'differential_stages' in stages:
         st.json(params)
         st.json(values)
+        if 'directional' in stages:
+            _directional_diagnostics(inspected)
+        if 'resegmentation' in stages:
+            _resegmentation_diagnostics(inspected)
+        if 'aggressive_stages' in stages:
+            _aggressive_diagnostics(inspected)
         if 'branch_main' in stages:
             _branch_diagnostics(inspected)
         if 'fusion_masks' in stages:

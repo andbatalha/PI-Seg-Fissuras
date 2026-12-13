@@ -48,7 +48,13 @@ def _process_one(task):
             record['category'])
         started = time.perf_counter()
         reconstructing = method_id == 'E04.2' and (params or {}).get('strategy') != 'control'
-        if reconstructing or method_id in ('E05.2', 'E07.1', 'E07.2', 'E08.1', 'E08.2', 'E10.1', 'E10.2', 'E10.3'):
+        if method_id == 'E13':
+            from .directional_segmentation import segment_directional
+            prediction, stages, _ = segment_directional(image, params, True, winner_map=False)
+        elif method_id == 'E12':
+            from .adaptive_resegmentation import segment_resegmentation
+            prediction, stages, _ = segment_resegmentation(image, params, True, capture_evolution=False)
+        elif reconstructing or method_id in ('E05.2', 'E07.1', 'E07.2', 'E08.1', 'E08.2', 'E10.1', 'E10.2', 'E10.3', 'E11'):
             prediction, stages, _ = segment(image, method_id, params, return_intermediates=True)
         else:
             prediction = segment(image, method_id, params)
@@ -83,6 +89,15 @@ def _process_one(task):
         if method_id == 'E10.3':
             from .local_contrast_recovery import local_metrics
             fusion = {**local_metrics(stages, truth, prediction), 'local_evaluation': True}
+        if method_id == 'E11':
+            from .aggressive_segmentation import aggressive_metrics
+            fusion = {**aggressive_metrics(stages, truth, prediction), 'aggressive_evaluation': True}
+        if method_id == 'E12':
+            from .adaptive_resegmentation import resegmentation_metrics
+            fusion = {**resegmentation_metrics(stages, truth, prediction), 'resegmentation_evaluation': True}
+        if method_id == 'E13':
+            from .directional_segmentation import directional_metrics
+            fusion = directional_metrics(stages, truth)
         recovery = recovery_metrics(stages, truth) if reconstructing else {}
         return {'id': image_id, 'category': record['category'], 'counts': counts,
                 'metrics': calculate_metrics(counts), **isolated, **recovery, **refinement, **structural, **connections, **fusion,
@@ -133,7 +148,7 @@ def _sample(rows, limit, seed):
 
 
 def evaluate(method_id, rows, params=None, limit=None, seed=42, progress=True,
-             mode='sequential', workers=1, executor=None):
+             mode='sequential', workers=1, executor=None, failures=None):
     selected=_sample(rows,limit,seed)
     started=time.perf_counter()
     results=[]
@@ -143,8 +158,11 @@ def evaluate(method_id, rows, params=None, limit=None, seed=42, progress=True,
             try:
                 item=_process_one((method_id,params,row,str(DATASET)))
             except Exception as exc:
-                raise RuntimeError(str(exc)) from exc
-            results.append(item)
+                if failures is None:
+                    raise RuntimeError(str(exc)) from exc
+                failures.append({'id':row['id'], 'error':str(exc)})
+            else:
+                results.append(item)
             if progress: _show_progress(index,len(selected),started,mode)
     else:
         if executor is None:
@@ -167,8 +185,10 @@ def evaluate(method_id, rows, params=None, limit=None, seed=42, progress=True,
                     try:
                         results.append(future.result())
                     except Exception as exc:
-                        for remaining in pending: remaining.cancel()
-                        raise RuntimeError(f'{method_id} falhou na imagem {row["id"]}: {exc}') from exc
+                        if failures is None or type(exc) is not RuntimeError:
+                            for remaining in pending: remaining.cancel()
+                            raise RuntimeError(f'{method_id} falhou na imagem {row["id"]}: {exc}') from exc
+                        failures.append({'id':row['id'], 'error':str(exc)})
                     completed+=1
                     if progress: _show_progress(completed,len(selected),started,mode)
                     next_row=next(iterator,None)
@@ -244,6 +264,15 @@ def _save(method_ids, params_by_method, partition, seed, limit, per_method, elap
     if 'E10.3' in method_ids:
         from .local_contrast_recovery import FIELDS
         extra_fields += FIELDS
+    if 'E11' in method_ids:
+        from .aggressive_segmentation import FIELDS
+        extra_fields += FIELDS
+    if 'E12' in method_ids:
+        from .adaptive_resegmentation import FIELDS
+        extra_fields += FIELDS
+    if 'E13' in method_ids:
+        from .directional_segmentation import FIELDS
+        extra_fields += FIELDS
     extra_fields = tuple(dict.fromkeys(extra_fields))
     fields.extend(extra_fields)
     stream=io.StringIO(newline='')
@@ -257,7 +286,7 @@ def _save(method_ids, params_by_method, partition, seed, limit, per_method, elap
                              'Recall':item_metrics.get('Recall'),'F1':item_metrics.get('F1'),
                              'FPR':item_metrics.get('FPR'),'predicted_crack_fraction':item.get('predicted_crack_fraction'),
                              'processing_seconds':item.get('processing_seconds'),
-                             **{key:json.dumps(item.get(key), ensure_ascii=False) if key in ('refinement_diagnostics', 'fusion_diagnostics', 'branch_diagnostics') else item.get(key) for key in extra_fields}})
+                             **{key:json.dumps(item.get(key), ensure_ascii=False) if key in ('refinement_diagnostics', 'fusion_diagnostics', 'branch_diagnostics', 'local_histograms', 'directional_diagnostics') and key in item else item.get(key) for key in extra_fields}})
     artifacts['per_image.csv']=stream.getvalue()
     if len(method_ids)>1:
         fields=['method','IoU_Crack','F1','Precision','Recall','negative_FPR','negative_empty_prediction_fraction','mean_seconds_per_image']
@@ -622,10 +651,23 @@ def run_menu():
     while True:
         print('\n========================================\n     CRACKS-4K | SEGMENTAÇÃO DE FISSURAS\n========================================')
         print('Dataset\n1. Consultar informações\n2. Visualizar imagem e ground truth\n\nExperimentos\n3. Segmentar uma imagem\n4. Avaliar configuração\n5. Comparar configurações\n9. Varredura de parâmetros\n10. Diagnóstico cromático E05.1\n\nResultados\n6. Consultar resultados\n7. Consolidar resultados\n8. Consolidar ablação E01\n\n0. Sair')
+        print('11. Avaliacao final de validacao (FINAL_VALIDATION)')
         option=input('Opção: ').strip()
         if option=='0': return
-        if option not in {'1','2','3','4','5','6','7','8','9','10'}:
-            print('Opção inválida. Informe um número de 0 a 10.')
+        if option not in {'1','2','3','4','5','6','7','8','9','10','11'}:
+            print('Opção inválida. Informe um número de 0 a 11.')
+            continue
+        if option=='11':
+            try:
+                import sys
+                from .final_validation import run
+                run(sys.modules[__name__])
+            except (OSError, ValueError) as exc:
+                print(exc)
+            except KeyboardInterrupt:
+                print('Validacao interrompida. Os checkpoints concluidos foram preservados.')
+            except Exception:
+                traceback.print_exc()
             continue
         if option=='10':
             try:

@@ -1,7 +1,7 @@
 """Binary pixel-level metrics and aggregation for crack masks."""
 import numpy as np
 
-ISOLATED_METHODS = frozenset({'E06.1', 'E06.2', 'E04.2', 'E06.4', 'E05.2', 'E07.1', 'E07.2', 'E08.1', 'E08.2', 'E10.1', 'E10.2', 'E10.3'})
+ISOLATED_METHODS = frozenset({'E06.1', 'E06.2', 'E04.2', 'E06.4', 'E05.2', 'E07.1', 'E07.2', 'E08.1', 'E08.2', 'E10.1', 'E10.2', 'E10.3', 'E11', 'E12', 'E13'})
 RECOVERY_FIELDS = ('seed_pixels', 'candidate_pixels', 'recovered_pixels', 'additional_tp',
                    'additional_fp', 'recovery_precision', 'propagation_steps', 'propagation_end')
 
@@ -125,6 +125,15 @@ def summarize_evaluation(per_image):
     if all('used_connections' in row for row in per_image):
         from .skeleton_connections import summarize_connections
         result['connections'] = summarize_connections(per_image)
+    if all('directional_diagnostics' in row for row in per_image):
+        from .directional_segmentation import summarize_directional
+        result['directional'] = summarize_directional(per_image)
+    if all(row.get('resegmentation_evaluation') for row in per_image):
+        from .adaptive_resegmentation import summarize_resegmentation
+        result['resegmentation'] = summarize_resegmentation(per_image)
+    if all(row.get('aggressive_evaluation') for row in per_image):
+        from .aggressive_segmentation import summarize_aggressive
+        result['aggressive'] = summarize_aggressive(per_image)
     if all(row.get('local_evaluation') for row in per_image):
         from .local_contrast_recovery import summarize_local
         result['local_contrast'] = summarize_local(per_image)

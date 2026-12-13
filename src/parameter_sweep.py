@@ -150,7 +150,7 @@ def _atomic(path, text):
     temporary.replace(path)
 
 
-def _checkpoint(folder, configs, items, provenance, partition, seed, processing, elapsed):
+def _checkpoint(folder, configs, items, provenance, partition, seed, processing, elapsed, *, validation_status=None):
     completed = [c for c in configs if c['id'] in items]
     metrics = {key: summarize_evaluation(value) for key, value in items.items()}
     baseline = next((metrics[c['id']]['global']['IoU'] for c in completed
@@ -165,6 +165,9 @@ def _checkpoint(folder, configs, items, provenance, partition, seed, processing,
               'image_ids': {key:[x['id'] for x in rows] for key,rows in items.items()},
               'category_counts': {key:{cat:sum(x['category']==cat for x in rows)
                                       for cat in ('positive','negative')} for key,rows in items.items()}}
+    if validation_status is not None:
+        config['validation_status'] = validation_status
+        config['sweep']['completed'] = [key for key in items if validation_status[key]['complete']]
     fields = ['method','id','category','TP','TN','FP','FN','IoU','Precision','Recall','F1','FPR','predicted_crack_fraction','processing_seconds']
     extra_fields = ISOLATED_FIELDS if any(c['method'] in ISOLATED_METHODS for c in completed) else ()
     if any(c['method'] == 'E04.2' for c in completed):
@@ -193,6 +196,15 @@ def _checkpoint(folder, configs, items, provenance, partition, seed, processing,
     if any(c['method'] == 'E10.3' for c in completed):
         from .local_contrast_recovery import FIELDS
         extra_fields += FIELDS
+    if any(c['method'] == 'E11' for c in completed):
+        from .aggressive_segmentation import FIELDS
+        extra_fields += FIELDS
+    if any(c['method'] == 'E12' for c in completed):
+        from .adaptive_resegmentation import FIELDS
+        extra_fields += FIELDS
+    if any(c['method'] == 'E13' for c in completed):
+        from .directional_segmentation import FIELDS
+        extra_fields += FIELDS
     extra_fields = tuple(dict.fromkeys(extra_fields))
     fields.extend(extra_fields)
     stream=io.StringIO(); writer=csv.DictWriter(stream,fieldnames=fields); writer.writeheader()
@@ -202,7 +214,7 @@ def _checkpoint(folder, configs, items, provenance, partition, seed, processing,
                              **{k:row['metrics'].get(k) for k in ('IoU','Precision','Recall','F1','FPR')},
                              'predicted_crack_fraction':row.get('predicted_crack_fraction'),
                              'processing_seconds':row.get('processing_seconds'),
-                             **{key:json.dumps(row.get(key), ensure_ascii=False) if key in ('refinement_diagnostics', 'fusion_diagnostics', 'branch_diagnostics') else row.get(key) for key in extra_fields}})
+                             **{key:json.dumps(row.get(key), ensure_ascii=False) if key in ('refinement_diagnostics', 'fusion_diagnostics', 'branch_diagnostics', 'local_histograms', 'directional_diagnostics') and key in row else row.get(key) for key in extra_fields}})
     _atomic(folder/'per_image.csv',stream.getvalue())
     _atomic(folder/'metrics.json',json.dumps(metrics,indent=2,ensure_ascii=False))
     comparison=[]
@@ -217,13 +229,20 @@ def _checkpoint(folder, configs, items, provenance, partition, seed, processing,
           'processing_seconds':elapsed[key], 'source':provenance[key],
           'IoU_difference_baseline':g['IoU']-baseline if g['IoU'] is not None and baseline is not None else None,
           **summary.get('refinement', {}), **summary.get('structural', {}), **summary.get('connections', {})})
-    if any(c['method'] in ('E08.1', 'E08.2', 'E10.1', 'E10.2', 'E10.3') for c in completed):
+    if any(c['method'] in ('E08.1', 'E08.2', 'E10.1', 'E10.2', 'E10.3', 'E11', 'E12', 'E13') for c in completed):
         for row in comparison:
-            fusion = metrics[row['configuration']].get('fusion') or metrics[row['configuration']].get('branches') or metrics[row['configuration']].get('local_contrast', {})
+            fusion = metrics[row['configuration']].get('fusion') or metrics[row['configuration']].get('branches') or metrics[row['configuration']].get('local_contrast') or metrics[row['configuration']].get('aggressive') or metrics[row['configuration']].get('resegmentation') or metrics[row['configuration']].get('directional', {})
             row.update({key: json.dumps(value, ensure_ascii=False) if isinstance(value, (dict,list)) else value
                         for key, value in fusion.items()})
     stream=io.StringIO()
     if comparison:
+        if validation_status is not None:
+            for row in comparison:
+                key = row['configuration']
+                status = validation_status[key]
+                row.update(Accuracy=metrics[key]['global']['Accuracy'], **metrics[key]['counts'],
+                           failures=len(status['failures']), expected_images=status['expected_images'],
+                           complete=status['complete'])
         writer=csv.DictWriter(stream,fieldnames=list(dict.fromkeys(key for row in comparison for key in row))); writer.writeheader(); writer.writerows(comparison)
     _atomic(folder/'comparison.csv',stream.getvalue())
     # Configuration is the commit marker: only fully persisted configurations appear here.
@@ -235,7 +254,7 @@ def run_sweep_menu(r):
                                     ('3','E02.3 â€” Ãrea','E02.3'),('4','E02.4 â€” Conectividade','E02.4'),
                                     ('5','Todos os grupos E02','all'),('6','Personalizada','custom'),
                                     ('7','E02.5-B â€” Busca combinatÃ³ria','E02.5-B'),
-                                    ('8','E02.6 ? Menor suaviza??o','E02.6'),('9','E03.1-A ? Restritiva','E03.1-A'),('10','E03.1-B ? Recupera??o','E03.1-B'),('11','E03.1-C ? Controle','E03.1-C'),('12','Todos os grupos E03.1','all-e03'),('13','E06.1 - Imagem diferencial','e06'),('14','E06.2 - Fundo mediano','e062'),('15','E04.2 - Histerese','e042'),('16','E06.4 - Preservacao de bordas','e064'),('17','E05.2 - Refinamento adaptativo','e052'),('18','E07.1 - Filtragem estrutural','e071'),('19','E07.2 - Conexao condicionada','e072'),('20','E08.1 - Fusao por consenso','e081'),('21','E08.2 - Recuperacao de candidatos','e082'),('22','E10.1 - Controle de crescimento','e101'),('23','E10.2 - Refinamento localizado','e102'),('24','E10.3 - Sementes e contraste local','e103')])
+                                    ('8','E02.6 ? Menor suaviza??o','E02.6'),('9','E03.1-A ? Restritiva','E03.1-A'),('10','E03.1-B ? Recupera??o','E03.1-B'),('11','E03.1-C ? Controle','E03.1-C'),('12','Todos os grupos E03.1','all-e03'),('13','E06.1 - Imagem diferencial','e06'),('14','E06.2 - Fundo mediano','e062'),('15','E04.2 - Histerese','e042'),('16','E06.4 - Preservacao de bordas','e064'),('17','E05.2 - Refinamento adaptativo','e052'),('18','E07.1 - Filtragem estrutural','e071'),('19','E07.2 - Conexao condicionada','e072'),('20','E08.1 - Fusao por consenso','e081'),('21','E08.2 - Recuperacao de candidatos','e082'),('22','E10.1 - Controle de crescimento','e101'),('23','E10.2 - Refinamento localizado','e102'),('24','E10.3 - Sementes e contraste local','e103'),('25','E11 - Morfologia agressiva','e11'),('26','E12 - Ressegmentacao adaptativa','e12'),('27','E13 - Deteccao direcional e adaptativa','e13')])
     if choice is None: return
     reconstruction_plan = None
     edge_plan = None
@@ -247,6 +266,27 @@ def run_sweep_menu(r):
     growth_plan = None
     branch_plan = None
     local_plan = None
+    aggressive_plan = None
+    resegmentation_plan = None
+    directional_plan = None
+    if choice == 'e13':
+        from .directional_segmentation import directional_configurations
+        group = r._choose('Grupo E13:', [('1','A - Filtros direcionais','A'), ('2','B - Hessiana','B'),
+            ('3','C - Limiar adaptativo','C'), ('4','D - Consenso','D'), ('5','Controles','CTRL'), ('6','Todos','all')])
+        if group is None: return
+        directional_plan = directional_configurations(None if group == 'all' else group)
+    if choice == 'e12':
+        from .adaptive_resegmentation import resegmentation_configurations
+        group = r._choose('Grupo E12:', [('1','A - Limiar local','A'), ('2','B - Contornos ativos','B'),
+            ('3','C - Inicializacao M15','C'), ('4','Controles','CTRL'), ('5','Todos','all')])
+        if group is None: return
+        resegmentation_plan = resegmentation_configurations(None if group == 'all' else group)
+    if choice == 'e11':
+        from .aggressive_segmentation import aggressive_configurations
+        group = r._choose('Grupo E11:', [('1','A - Transformar referencia','A'), ('2','B - Pipeline morfologico','B'),
+            ('3','Controle','CTRL'), ('4','Todos','all')])
+        if group is None: return
+        aggressive_plan = aggressive_configurations(None if group == 'all' else group)
     if choice == 'e103':
         from .local_contrast_recovery import local_contrast_configurations
         group = r._choose('Grupo E10.3:', [('1','A - Sementes','A'), ('2','B - Contraste local','B'),
@@ -327,7 +367,13 @@ def run_sweep_menu(r):
     is_e062 = choice in E062_GROUPS or choice == 'all-e062'
     is_e06 = choice in E06_GROUPS or choice == 'all-e06'
     method = 'E06.2' if is_e062 else ('E06.1' if is_e06 else 'B00.10')
-    if local_plan is not None:
+    if directional_plan is not None:
+        method, groups, fixed = 'E13', {}, None
+    elif resegmentation_plan is not None:
+        method, groups, fixed = 'E12', {}, None
+    elif aggressive_plan is not None:
+        method, groups, fixed = 'E11', {}, None
+    elif local_plan is not None:
         method, groups, fixed = 'E10.3', {}, None
     elif branch_plan is not None:
         method, groups, fixed = 'E10.2', {}, None
@@ -372,7 +418,7 @@ def run_sweep_menu(r):
         else: groups=GROUPS[choice]
     partition=r._select_partition()
     if partition is None: return
-    if method in ('E07.2', 'E08.1', 'E08.2', 'E10.1', 'E10.2', 'E10.3') and partition != 'train':
+    if method in ('E07.2', 'E08.1', 'E08.2', 'E10.1', 'E10.2', 'E10.3', 'E11', 'E12', 'E13') and partition != 'train':
         print(f'{method} permite exclusivamente treinamento.')
         return
     if structural_plan is not None and partition != 'train':
@@ -400,7 +446,7 @@ def run_sweep_menu(r):
     processing=r._select_processing()
     if processing is None: return
     mode,workers,cpus=processing
-    configs=local_plan or branch_plan or growth_plan or candidate_plan or fusion_plan or connection_plan or structural_plan or refinement_plan or edge_plan or reconstruction_plan or configurations(method,groups,fixed)
+    configs=directional_plan or resegmentation_plan or aggressive_plan or local_plan or branch_plan or growth_plan or candidate_plan or fusion_plan or connection_plan or structural_plan or refinement_plan or edge_plan or reconstruction_plan or configurations(method,groups,fixed)
     selected=r._sample(candidates,limit,seed)
     reusable=[]
     for c in configs:

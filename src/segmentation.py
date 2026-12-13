@@ -4,6 +4,9 @@ import numpy as np
 from . import preprocessing as prep
 
 METHODS = {
+ 'E13': 'Deteccao direcional e adaptativa',
+ 'E12': 'Ressegmentacao adaptativa e contornos ativos',
+ 'E11': 'Otimizacao morfologica agressiva',
  'E10.3': 'Recuperacao por sementes e contraste local',
  'E10.2': 'Refinamento localizado de ramificacoes',
  'E10.1': 'Controle de crescimento lateral',
@@ -35,6 +38,9 @@ METHODS = {
  'E06.4': 'Filtragem com preservação de bordas + Otsu',
 }
 DEFAULTS = {
+ 'E13': {},
+ 'E12': {},
+ 'E11': {},
  'E10.3': {},
  'E10.2': {},
  'E10.1': {},
@@ -105,6 +111,15 @@ def segment(image_rgb, method_id, parameters=None, return_intermediates=False):
         stages['diagnostic_stages']['otsu_mask'] = (stages['preprocessed'] <= stages['otsu_threshold']).astype(np.uint8)
         used = {**used, **params}
         return mask, {**stages, 'parameters': used}, used
+    if method_id == 'E13':
+        from .directional_segmentation import segment_directional
+        return segment_directional(image_rgb, params, return_intermediates)
+    if method_id == 'E12':
+        from .adaptive_resegmentation import segment_resegmentation
+        return segment_resegmentation(image_rgb, params, return_intermediates)
+    if method_id == 'E11':
+        from .aggressive_segmentation import segment_aggressive
+        return segment_aggressive(image_rgb, params, return_intermediates)
     if method_id == 'E10.3':
         from .local_contrast_recovery import segment_local_contrast
         return segment_local_contrast(image_rgb, params, return_intermediates)
