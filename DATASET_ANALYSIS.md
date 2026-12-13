@@ -79,11 +79,4 @@ O CSV preserva os caminhos originais e registra ID, caminho da imagem, caminho d
 
 ## Reprodutibilidade
 
-Execute a partir da raiz do repositório, em ambiente com as dependências instaladas:
-
-```powershell
-python src/inspect_dataset.py
-python -m src.dataset.split
-```
-
-O diagnóstico gera `inventory.csv`, `statistics.json` e os painéis de amostras em `results/cracks4k/dataset_analysis/`. O script de divisão lê o inventário existente, imprime verificações e estatísticas e solicita confirmação antes de criar ou sobrescrever `data/splits/cracks4k_split.csv` e `results/cracks4k/dataset_analysis/split_statistics.json`. A divisão persistida deve ser mantida junto ao projeto para que os mesmos exemplos continuem em cada partição.
+A entrega usa a divisão congelada em `data/splits/cracks4k_split.csv`. O menu e o inspetor consultam esse arquivo. Os inventários, painéis e estatísticas produzidos no diagnóstico permanecem em `results/cracks4k/dataset_analysis/`. A geração original do diagnóstico e do split está preservada nos scripts `src/inspect_dataset.py` e `src/dataset/split.py` da revisão experimental `ae24345` na branch `cracks-4k-aggressive`.

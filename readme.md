@@ -1,86 +1,57 @@
-# Segmentação de fissuras em concreto
+# Segmentação clássica de fissuras em concreto
 
-Projeto acadêmico de processamento digital de imagens para estudar a identificação de fissuras em fotografias de superfícies de concreto. O escopo atual concentra-se em segmentação binária no nível de pixel: Background (0) e Crack (1).
+O projeto segmenta fissuras do Cracks-4K em nível de pixel com processamento digital de imagens. A saída é uma máscara binária com fundo (0) e fissura (1). A entrega contém dois métodos com configurações fixas.
 
-## Objetivo
+## Dataset e protocolo
 
-Preparar uma base reprodutível para desenvolver e avaliar métodos de segmentação de fissuras. A prioridade inicial é o processamento digital de imagens clássico. Métodos tradicionais de aprendizado de máquina poderão ser considerados posteriormente. Deep Learning e superpixels não fazem parte do escopo inicial.
+Coloque o Cracks-4K em `data/Cracks-4K/` com sua estrutura original de imagens e máscaras. A partição usada pelo projeto vem de `data/splits/cracks4k_split.csv`, que preserva os caminhos originais, agrupa exemplos relacionados e registra a nova partição. A seed é 42. O diagnóstico do dataset e a justificativa do agrupamento estão em [DATASET_ANALYSIS.md](DATASET_ANALYSIS.md).
 
-O Cracks-4K fornece fotografias e anotações para diagnóstico e avaliação. A divisão experimental agrupada já está persistida; o pipeline de segmentação ainda está em desenvolvimento. O código legado de treinamento e predição continua no repositório, mas permanece associado ao BFDD e não foi adaptado ao novo escopo.
+| Partição experimental | Imagens |
+|---|---:|
+| Treinamento | 5.404 |
+| Validação | 1.352 |
+| Teste independente reservado | 1.690 |
+| **Total** | **8.446** |
 
-## Dataset e divisão
+O menu e o inspetor operam em treinamento e validação. A avaliação completa usa imagens positivas e negativas, 12 processos e uma thread OpenCV por processo. O IoU global de fissura é calculado a partir dos totais TP, FP e FN da partição. As métricas incluem Precision, Recall, F1, Accuracy, Specificity e FPR. Cada método avaliado gera um checkpoint com configurações, métricas, contagens por imagem, tempos e falhas.
 
-O Cracks-4K contém 8.446 fotografias RGB de 512 × 512: 4.223 positivas e 4.223 negativas, além de 4.223 máscaras binárias. As imagens negativas recebem ground truth vazio em memória. A máscara branca corresponde à fissura.
+## Métodos definitivos
 
-A divisão experimental agrupa imagens pelo prefixo do nome até os segundos, com seed 42 e proporções desejadas de 64%/16%/20%. Cada grupo fica em uma única partição; os 11 grupos reservados de experimentos exploratórios ficam no treinamento.
+**Baseline — B00.10, configuração E02.6-11.** Converte para grayscale, suaviza com Gaussian de sigma 6, aplica Otsu para regiões escuras e intersecta o resultado com o contraste estrito abaixo da mediana suavizada menos 35. Mantém componentes de área mínima 4096, com conectividade 8.
 
-| Partição | Positivas | Negativas | Total | Percentual |
-|---|---:|---:|---:|---:|
-| Treinamento | 2.702 | 2.702 | 5.404 | 63,98% |
-| Validação | 676 | 676 | 1.352 | 16,01% |
-| Teste | 845 | 845 | 1.690 | 20,01% |
+**Método proposto — E10.1-B-02.** Usa as mesmas sementes. A histerese aplica os deltas 5 e 15 ao limiar forte, com até 32 passos em conectividade 8. O controle espacial conserva M5 e permite acrescentar pixels de M15 alcançáveis em reconstrução conectada e a até 4 pixels de M5. Se M5 estiver vazia e M15 contiver pixels, M15 segue para a seleção. A seleção aceita componentes inteiros com ao menos 256 pixels de esqueleto Zhang ou suporte do diferencial mediano ≥25%. A evidência mediana usa grayscale sem suavização adicional, janela 255, Otsu nos valores diferenciais acima da média, área mínima 4096 e conectividade 8.
 
-O arquivo `data/splits/cracks4k_split.csv` registra o protocolo experimental e deve ser preservado para manter comparáveis futuras execuções. A caracterização, limitações e estatísticas detalhadas estão em [DATASET_ANALYSIS.md](DATASET_ANALYSIS.md).
+## Resultados conhecidos
 
-## Tecnologias
+| Método | IoU treinamento | IoU validação |
+|---|---:|---:|
+| Baseline congelada, E02.6-11 | 65,256% | Pendente |
+| Método proposto, E10.1-B-02 | 67,412% | 65,6507% |
 
-O projeto usa Python, OpenCV, NumPy, Pillow e Matplotlib. O arquivo `requirements.txt` também contém dependências mantidas pelo trabalho legado.
+O valor histórico de **56,940%** refere-se à B00.10 de `B00-CONSOLIDATED`, com sigma 2, contraste 25 e área 262. Os artefatos da baseline congelada estão em `E02.6/`, e os do método proposto estão em `E10.1/` e `FINAL_VALIDATION/`, dentro de `results/cracks4k/experiments/`.
 
-## Estrutura do repositório
+Na validação, E10.1-B-02 superou E11-A-01 (65,6215%) e E11-A-04 (65,4167%) com menor complexidade. O histórico experimental está na branch `cracks-4k-aggressive`, revisão `ae24345`. A ablação e a avaliação no teste independente permanecem pendentes.
 
-```text
-PI-Seg-Fissuras/
-├── data/
-│   ├── Cracks-4K/                    # dataset local, fora do Git
-│   └── splits/cracks4k_split.csv     # protocolo experimental versionável
-├── results/cracks4k/dataset_analysis/ # inventário, estatísticas e painéis locais
-├── src/
-│   ├── dataset/                      # classes, índice, leitura, máscaras e divisão
-│   ├── inspect_dataset.py             # diagnóstico do Cracks-4K
-│   ├── preprocessing.py               # código legado de pré-processamento
-│   ├── features.py                    # características por pixel do fluxo legado
-│   ├── training.py                    # treinamento legado com Random Forest
-│   ├── prediction.py                  # inferência legada
-│   ├── evaluation.py                  # métricas do fluxo legado
-│   ├── visualize_sample.py            # visualização legada BFDD
-│   └── tests/                          # scripts legados de verificação/experimentos
-├── main.py                             # menu legado BFDD
-├── requirements.txt
-├── DATASET_ANALYSIS.md
-└── readme.md
-```
-
-O dataset e resultados locais são excluídos do Git. A divisão CSV é mantida sob controle de versão como protocolo do experimento.
-
-## Configuração do ambiente
-
-No PowerShell, a partir da raiz do projeto:
+## Instalação e execução
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
+python main.py
+python run_inspector.py
 ```
 
-## Comandos disponíveis
+O menu oferece **1** informações do dataset, **2** segmentação individual, **3** avaliação de uma partição, **4** comparação dos dois métodos, **5** consulta de resultados e **0** saída. As opções de avaliação pedem confirmação e gravam `configuration.json`, `metrics.json`, `comparison.csv` e `per_image.csv` em um novo diretório de `results/cracks4k/experiments/`. Uma execução com falhas fica marcada como incompleta. O inspetor mostra a fotografia, o ground truth, a predição, o mapa de erros e as etapas intermediárias. Resultados compatíveis podem ordenar as imagens pelo IoU.
 
-Diagnóstico completo do dataset (gera inventário, estatísticas e painéis):
+| Componente | Responsabilidade |
+|---|---|
+| `src/dataset/` | Leitura da divisão persistida, imagens e máscaras |
+| `src/preprocessing.py`, `src/segmentation.py` | Operações compartilhadas e os dois métodos |
+| `src/experiment_runner.py`, `src/evaluation.py`, `src/results.py` | Avaliação paralela, métricas e exportação |
+| `src/inspector_app.py`, `src/visualize_sample.py` | Inspeção e visualização individual |
+| `tools/check_final_regression.py` | Comparação com o código experimental extraído em diretório temporário |
 
-```powershell
-python src/inspect_dataset.py
-```
+Para repetir a regressão com o dataset e os artefatos históricos locais, execute `python -B -m tools.check_final_regression`. A amostra consolidada contém 12 imagens de treinamento e validação. Foram comparadas 24 máscaras com igualdade pixel a pixel, além das contagens, métricas e etapas comuns. A execução também verificou o pool de 12 workers, a exportação e as interfaces. O ambiente dessa verificação usou Python 3.11, OpenCV 5.0.0, NumPy 2.4.6, scikit-image 0.26.0, SciPy 1.17.1 e Streamlit 1.68.0.
 
-Preparação e revisão da divisão agrupada (solicita confirmação antes de persistir):
-
-```powershell
-python -m src.dataset.split
-```
-
-O menu `python main.py` e os scripts de `src/tests/` pertencem ao fluxo BFDD legado. Eles não representam um pipeline Cracks-4K pronto para segmentação.
-
-## Estado e próximas etapas
-
-O dataset foi diagnosticado, as máscaras e seus pareamentos foram verificados e o protocolo de divisão agrupada foi persistido. A divisão evita que prefixos de grupo conhecidos atravessem partições, mas esses prefixos são apenas uma aproximação de possíveis grupos de aquisição; não comprovam independência entre cenas.
-
-O próximo trabalho é implementar e comparar métodos clássicos de segmentação usando a divisão persistida, visualizar previsões junto às referências e registrar os resultados sem usar o conjunto de teste para escolher métodos ou parâmetros. Os módulos BFDD de Machine Learning precisam de adaptação própria antes de serem usados com Cracks-4K.
+Fissuras finas podem desaparecer na geração das sementes. O contraste e a evidência mediana podem incorporar manchas e texturas. O raio de expansão e os critérios por componente foram congelados com base no desenvolvimento do Cracks-4K. O desempenho em outros conjuntos ainda precisa de avaliação.

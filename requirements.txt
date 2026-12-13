@@ -1,7 +1,7 @@
-opencv-python
-numpy
-matplotlib
-scikit-image
-pandas
-Pillow
-streamlit
+opencv-python==5.0.0.93
+numpy==2.4.6
+matplotlib==3.11.2
+scikit-image==0.26.0
+# Versão usada pelo scikit-image na regressão.
+scipy==1.17.1
+streamlit==1.68.0
