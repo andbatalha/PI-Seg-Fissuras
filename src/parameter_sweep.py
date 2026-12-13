@@ -169,6 +169,31 @@ def _checkpoint(folder, configs, items, provenance, partition, seed, processing,
     extra_fields = ISOLATED_FIELDS if any(c['method'] in ISOLATED_METHODS for c in completed) else ()
     if any(c['method'] == 'E04.2' for c in completed):
         extra_fields += RECOVERY_FIELDS
+    if any(c['method'] == 'E05.2' for c in completed):
+        from .adaptive_refinement import REFINEMENT_COUNTS, REFINEMENT_RATIOS
+        extra_fields += REFINEMENT_COUNTS + tuple(REFINEMENT_RATIOS) + ('refinement_diagnostics',)
+    if any(c['method'] == 'E07.1' for c in completed):
+        from .structural_filter import STRUCTURAL_COUNTS, STRUCTURAL_RATIOS
+        extra_fields += STRUCTURAL_COUNTS + tuple(STRUCTURAL_RATIOS)
+    if any(c['method'] == 'E07.2' for c in completed):
+        from .skeleton_connections import COUNTS, DERIVED
+        extra_fields += COUNTS + DERIVED
+    if any(c['method'] == 'E08.1' for c in completed):
+        from .consensus_fusion import FIELDS
+        extra_fields += FIELDS + ('fusion_diagnostics',)
+    if any(c['method'] == 'E08.2' for c in completed):
+        from .candidate_recovery import FIELDS
+        extra_fields += FIELDS + ('fusion_diagnostics',)
+    if any(c['method'] == 'E10.1' for c in completed):
+        from .growth_control import FIELDS
+        extra_fields += FIELDS + ('fusion_diagnostics',)
+    if any(c['method'] == 'E10.2' for c in completed):
+        from .branch_refinement import FIELDS
+        extra_fields += FIELDS + ('branch_diagnostics',)
+    if any(c['method'] == 'E10.3' for c in completed):
+        from .local_contrast_recovery import FIELDS
+        extra_fields += FIELDS
+    extra_fields = tuple(dict.fromkeys(extra_fields))
     fields.extend(extra_fields)
     stream=io.StringIO(); writer=csv.DictWriter(stream,fieldnames=fields); writer.writeheader()
     for key, rows in items.items():
@@ -177,7 +202,7 @@ def _checkpoint(folder, configs, items, provenance, partition, seed, processing,
                              **{k:row['metrics'].get(k) for k in ('IoU','Precision','Recall','F1','FPR')},
                              'predicted_crack_fraction':row.get('predicted_crack_fraction'),
                              'processing_seconds':row.get('processing_seconds'),
-                             **{key:row.get(key) for key in extra_fields}})
+                             **{key:json.dumps(row.get(key), ensure_ascii=False) if key in ('refinement_diagnostics', 'fusion_diagnostics', 'branch_diagnostics') else row.get(key) for key in extra_fields}})
     _atomic(folder/'per_image.csv',stream.getvalue())
     _atomic(folder/'metrics.json',json.dumps(metrics,indent=2,ensure_ascii=False))
     comparison=[]
@@ -190,10 +215,16 @@ def _checkpoint(folder, configs, items, provenance, partition, seed, processing,
           'negative_false_positive_pixels':neg.get('false_positive_pixels'),
           'negative_empty_prediction_percent':100*neg['empty_prediction_fraction'] if neg.get('empty_prediction_fraction') is not None else None,
           'processing_seconds':elapsed[key], 'source':provenance[key],
-          'IoU_difference_baseline':g['IoU']-baseline if g['IoU'] is not None and baseline is not None else None})
+          'IoU_difference_baseline':g['IoU']-baseline if g['IoU'] is not None and baseline is not None else None,
+          **summary.get('refinement', {}), **summary.get('structural', {}), **summary.get('connections', {})})
+    if any(c['method'] in ('E08.1', 'E08.2', 'E10.1', 'E10.2', 'E10.3') for c in completed):
+        for row in comparison:
+            fusion = metrics[row['configuration']].get('fusion') or metrics[row['configuration']].get('branches') or metrics[row['configuration']].get('local_contrast', {})
+            row.update({key: json.dumps(value, ensure_ascii=False) if isinstance(value, (dict,list)) else value
+                        for key, value in fusion.items()})
     stream=io.StringIO()
     if comparison:
-        writer=csv.DictWriter(stream,fieldnames=list(comparison[0])); writer.writeheader(); writer.writerows(comparison)
+        writer=csv.DictWriter(stream,fieldnames=list(dict.fromkeys(key for row in comparison for key in row))); writer.writeheader(); writer.writerows(comparison)
     _atomic(folder/'comparison.csv',stream.getvalue())
     # Configuration is the commit marker: only fully persisted configurations appear here.
     _atomic(folder/'configuration.json',json.dumps(config,indent=2,ensure_ascii=False))
@@ -204,10 +235,63 @@ def run_sweep_menu(r):
                                     ('3','E02.3 â€” Ãrea','E02.3'),('4','E02.4 â€” Conectividade','E02.4'),
                                     ('5','Todos os grupos E02','all'),('6','Personalizada','custom'),
                                     ('7','E02.5-B â€” Busca combinatÃ³ria','E02.5-B'),
-                                    ('8','E02.6 ? Menor suaviza??o','E02.6'),('9','E03.1-A ? Restritiva','E03.1-A'),('10','E03.1-B ? Recupera??o','E03.1-B'),('11','E03.1-C ? Controle','E03.1-C'),('12','Todos os grupos E03.1','all-e03'),('13','E06.1 - Imagem diferencial','e06'),('14','E06.2 - Fundo mediano','e062'),('15','E04.2 - Histerese','e042'),('16','E06.4 - Preservacao de bordas','e064')])
+                                    ('8','E02.6 ? Menor suaviza??o','E02.6'),('9','E03.1-A ? Restritiva','E03.1-A'),('10','E03.1-B ? Recupera??o','E03.1-B'),('11','E03.1-C ? Controle','E03.1-C'),('12','Todos os grupos E03.1','all-e03'),('13','E06.1 - Imagem diferencial','e06'),('14','E06.2 - Fundo mediano','e062'),('15','E04.2 - Histerese','e042'),('16','E06.4 - Preservacao de bordas','e064'),('17','E05.2 - Refinamento adaptativo','e052'),('18','E07.1 - Filtragem estrutural','e071'),('19','E07.2 - Conexao condicionada','e072'),('20','E08.1 - Fusao por consenso','e081'),('21','E08.2 - Recuperacao de candidatos','e082'),('22','E10.1 - Controle de crescimento','e101'),('23','E10.2 - Refinamento localizado','e102'),('24','E10.3 - Sementes e contraste local','e103')])
     if choice is None: return
     reconstruction_plan = None
     edge_plan = None
+    refinement_plan = None
+    structural_plan = None
+    connection_plan = None
+    fusion_plan = None
+    candidate_plan = None
+    growth_plan = None
+    branch_plan = None
+    local_plan = None
+    if choice == 'e103':
+        from .local_contrast_recovery import local_contrast_configurations
+        group = r._choose('Grupo E10.3:', [('1','A - Sementes','A'), ('2','B - Contraste local','B'),
+            ('3','Controle','CTRL'), ('4','Todos','all')])
+        if group is None: return
+        local_plan = local_contrast_configurations(None if group == 'all' else group)
+    if choice == 'e102':
+        from .branch_refinement import branch_configurations
+        group = r._choose('Grupo E10.2:', [('1','A - Cor','A'), ('2','B - Cor e geometria','B'),
+            ('3','Controle','CTRL'), ('4','Todos','all')])
+        if group is None: return
+        branch_plan = branch_configurations(None if group == 'all' else group)
+    if choice == 'e101':
+        from .growth_control import growth_configurations
+        group = r._choose('Grupo E10.1:', [('1','A - Histerese intermediaria','A'), ('2','B - Limite espacial','B'),
+            ('3','C - Extensoes estruturais','C'), ('4','Controles','CTRL'), ('5','Todos','all')])
+        if group is None: return
+        growth_plan = growth_configurations(None if group == 'all' else group)
+    if choice == 'e082':
+        from .candidate_recovery import recovery_configurations
+        group = r._choose('Grupo E08.2:', [('1','A - Selecao estrutural','A'), ('2','B - Recuperacao','B'),
+            ('3','C - Recuperacao e selecao','C'), ('4','Controles','CTRL'), ('5','Todos','all')])
+        if group is None: return
+        candidate_plan = recovery_configurations(None if group == 'all' else group)
+    if choice == 'e081':
+        from .consensus_fusion import fusion_configurations
+        group = r._choose('Grupo E08.1:', [('1','A - Recuperacao','A'), ('2','B - Selecao estrutural','B'),
+            ('3','C - Fusao combinada','C'), ('4','Controles','CTRL'), ('5','Todos','all')])
+        if group is None: return
+        fusion_plan = fusion_configurations(None if group == 'all' else group)
+    if choice == 'e072':
+        from .skeleton_connections import connection_configurations
+        group = r._choose('Grupo E07.2:', [('1', 'A - Conexoes', 'A'), ('2', 'Controles', 'CTRL'), ('3', 'Todos', 'all')])
+        if group is None: return
+        connection_plan = connection_configurations(None if group == 'all' else group)
+    if choice == 'e071':
+        from .structural_filter import structural_configurations
+        group = r._choose('Grupo E07.1:', [('1', 'A - Estrutural', 'A'), ('2', 'B - Recuperação estrutural', 'B'), ('3', 'Controles', 'CTRL'), ('4', 'Todos os grupos E07.1', 'all')])
+        if group is None: return
+        structural_plan = structural_configurations(None if group == 'all' else group)
+    if choice == 'e052':
+        from .adaptive_refinement import refinement_configurations
+        group = r._choose('Grupo E05.2:', [(str(i), 'E05.2-' + g, g) for i, g in enumerate(('A', 'B', 'C', 'D', 'CTRL'), 1)] + [('6', 'Todos os grupos E05.2', 'all')])
+        if group is None: return
+        refinement_plan = refinement_configurations(None if group == 'all' else group)
     if choice == 'e064':
         group = r._choose('Grupo E06.4:', [
             ('1', 'Bilateral', 'A'), ('2', 'Guided Filter', 'B'),
@@ -243,7 +327,23 @@ def run_sweep_menu(r):
     is_e062 = choice in E062_GROUPS or choice == 'all-e062'
     is_e06 = choice in E06_GROUPS or choice == 'all-e06'
     method = 'E06.2' if is_e062 else ('E06.1' if is_e06 else 'B00.10')
-    if edge_plan is not None:
+    if local_plan is not None:
+        method, groups, fixed = 'E10.3', {}, None
+    elif branch_plan is not None:
+        method, groups, fixed = 'E10.2', {}, None
+    elif growth_plan is not None:
+        method, groups, fixed = 'E10.1', {}, None
+    elif candidate_plan is not None:
+        method, groups, fixed = 'E08.2', {}, None
+    elif fusion_plan is not None:
+        method, groups, fixed = 'E08.1', {}, None
+    elif connection_plan is not None:
+        method, groups, fixed = 'E07.2', {}, None
+    elif structural_plan is not None:
+        method, groups, fixed = 'E07.1', {}, None
+    elif refinement_plan is not None:
+        method, groups, fixed = 'E05.2', {}, None
+    elif edge_plan is not None:
         method, groups, fixed = 'E06.4', {}, None
     elif reconstruction_plan is not None:
         method, groups, fixed = 'E04.2', {}, None
@@ -272,6 +372,15 @@ def run_sweep_menu(r):
         else: groups=GROUPS[choice]
     partition=r._select_partition()
     if partition is None: return
+    if method in ('E07.2', 'E08.1', 'E08.2', 'E10.1', 'E10.2', 'E10.3') and partition != 'train':
+        print(f'{method} permite exclusivamente treinamento.')
+        return
+    if structural_plan is not None and partition != 'train':
+        print('E07.1 permite exclusivamente treinamento.')
+        return
+    if refinement_plan is not None and partition != 'train':
+        print('E05.2 permite exclusivamente treinamento.')
+        return
     category=r._select_category()
     if category is None: return
     candidates=r._rows_for(r.load_split(),partition,category)
@@ -291,7 +400,7 @@ def run_sweep_menu(r):
     processing=r._select_processing()
     if processing is None: return
     mode,workers,cpus=processing
-    configs=edge_plan or reconstruction_plan or configurations(method,groups,fixed)
+    configs=local_plan or branch_plan or growth_plan or candidate_plan or fusion_plan or connection_plan or structural_plan or refinement_plan or edge_plan or reconstruction_plan or configurations(method,groups,fixed)
     selected=r._sample(candidates,limit,seed)
     reusable=[]
     for c in configs:

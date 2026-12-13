@@ -342,6 +342,18 @@ def _overview(image_id, method, stored_row, inspected):
 
 
 def _show_differential_stage(container, key, title, pixels):
+    if key == 'distance':
+        finite = np.isfinite(pixels)
+        if not finite.any():
+            container.info('Distância indisponível: máscara vazia, controle ou sementes insuficientes.')
+            return
+        fig, ax = plt.subplots()
+        view = ax.imshow(np.ma.masked_invalid(pixels), cmap='viridis')
+        fig.colorbar(view, ax=ax, label='Distância euclidiana')
+        ax.set_title(title)
+        container.pyplot(fig)
+        plt.close(fig)
+        return
     if key in {'difference', 'median_signed', 'shifted', 'positive_difference'}:
         fig, ax = plt.subplots()
         if key in {'difference', 'median_signed'}:
@@ -363,12 +375,205 @@ def _show_differential_stage(container, key, title, pixels):
         container.image(display, caption=title, clamp=True, use_container_width=True)
 
 
+def _structural_diagnostics(inspected):
+    from src.structural_filter import component_rows, structural_metrics
+    stages = inspected['stages']
+    labels = stages['structural_labels']
+    accepted = stages['structural_accepted']
+    overlay = np.zeros((*labels.shape, 3), np.uint8)
+    overlay[(labels != 0) & accepted[labels]] = (0, 255, 0)
+    overlay[(labels != 0) & ~accepted[labels]] = (255, 0, 0)
+    st.image(overlay, caption='Verde: componentes candidatos aceitos | Vermelho: rejeitados')
+    st.json(structural_metrics(stages, inspected['truth'], inspected['prediction']))
+    rows = component_rows(stages, inspected['truth'])
+    if not rows:
+        st.info('Não há componentes após o filtro preliminar.')
+        return
+    st.dataframe(pd.DataFrame(rows), use_container_width=True)
+    ident = st.selectbox('Componente candidato para inspeção', [row['ID'] for row in rows], key='structural_component')
+    selected = labels == ident
+    detail = inspected['image'].copy()
+    detail[~selected] = detail[~selected] // 4
+    st.image(detail, caption=f'Componente {ident} na imagem original', use_container_width=True)
+
+
+def _connection_diagnostics(inspected):
+    from src.skeleton_connections import connection_metrics, digital_line
+    stages = inspected['stages']
+    st.json(connection_metrics(stages, inspected['truth'], inspected['prediction']))
+    if 'connection_pairs' not in stages:
+        return
+    skeleton = stages['connection_skeleton']
+    overlay = np.zeros((*skeleton.shape, 3), dtype=np.uint8)
+    overlay[skeleton] = 255
+    pairs = stages['connection_pairs']
+    show_rejected = st.checkbox('Mostrar conexões rejeitadas', value=True, key='connection_rejected')
+    if show_rejected:
+        for pair in pairs:
+            if pair['status'] == 'rejected':
+                overlay[tuple(digital_line(pair['a'], pair['b']).T)] = (255, 0, 0)
+    overlay[stages['connection_paths']] = (0, 255, 0)
+    for point in stages['connection_endpoints']:
+        overlay[point] = (255, 255, 0)
+    st.image(overlay, caption='Branco: esqueleto | Amarelo: extremidades | Verde: caminhos utilizados | Vermelho: rejeitadas')
+    vectors = stages['connection_directions']
+    if vectors:
+        direction_map = overlay.copy()
+        for point, vector in vectors.items():
+            target = np.clip(np.rint(np.asarray(point) + 8*vector).astype(int), 0, np.asarray(skeleton.shape)-1)
+            direction_map[tuple(digital_line(point, target).T)] = (0, 255, 255)
+        st.image(direction_map, caption='Ciano: direções locais para fora dos segmentos')
+    groups = stages['connection_groups']
+    colors = (groups[..., None].astype(np.int64) * np.array([53, 97, 151])) % 251
+    st.image(colors.astype(np.uint8), caption='Grupos estruturais dos componentes originais')
+    added = (inspected['prediction'] != 0) & (stages['connection_baseline'] == 0)
+    truth = inspected['truth'] != 0
+    changes = np.zeros_like(overlay)
+    changes[added & truth] = (0, 255, 0)
+    changes[added & ~truth] = (255, 0, 0)
+    st.image(changes, caption='Verde: TP adicionados | Vermelho: FP adicionados')
+    if pairs:
+        st.dataframe(pd.DataFrame([{key: value for key, value in pair.items() if key != 'path'}
+                                   for pair in pairs]), use_container_width=True)
+        index = st.selectbox('Par para inspeção', range(len(pairs)),
+                             format_func=lambda i: f"{i+1} · {pairs[i]['a']} → {pairs[i]['b']}",
+                             key='connection_pair')
+        pair = pairs[index]
+        detail = inspected['image'].copy()
+        trace = pair.get('path')
+        if trace is None:
+            trace = digital_line(pair['a'], pair['b'])
+        detail[tuple(trace.T)] = (0, 255, 0) if pair['status'] == 'used' else (255, 128, 0)
+        st.image(detail, caption='Traçado do par selecionado sobre RGB')
+
+
+def _fusion_diagnostics(inspected):
+    from src.consensus_fusion import component_table, fusion_metrics
+    stages = inspected['stages']
+    main = stages['fusion_masks']['M']
+    final = inspected['prediction'] != 0
+    truth = inspected['truth'] != 0
+    added, removed = final & ~main, main & ~final
+    overlay = np.zeros((*main.shape, 3), np.uint8)
+    overlay[main & final] = (255, 255, 255)
+    overlay[added & truth] = (0, 255, 0)
+    overlay[added & ~truth] = (255, 165, 0)
+    overlay[removed & truth] = (255, 0, 0)
+    overlay[removed & ~truth] = (0, 100, 255)
+    st.image(overlay, caption='Branco: mantidos | Verde: TP adicionados | Laranja: FP adicionados | Vermelho: TP removidos | Azul: FP removidos')
+    if 'growth' in stages:
+        from src.growth_control import growth_metrics
+        st.json(growth_metrics(stages, inspected['truth'], inspected['prediction']))
+        growth = stages['growth']
+        if growth is not None:
+            middle = stages['fusion_intermediate']
+            recovered = growth['q'] & middle
+            rejected = growth['q'] & ~middle
+            view = np.zeros_like(overlay)
+            view[growth['m5'] & middle] = (255, 255, 255)
+            view[recovered & truth] = (0, 255, 0)
+            view[recovered & ~truth] = (255, 165, 0)
+            view[rejected & truth] = (0, 100, 255)
+            view[rejected & ~truth] = (255, 0, 0)
+            st.image(view, caption='Antes da seleção estrutural. Branco: M5 | Verde: TP recuperado | Laranja: FP recuperado | Azul: TP rejeitado | Vermelho: FP rejeitado')
+            losses = np.zeros_like(overlay)
+            permissive = growth['m15']
+            losses[truth & ~permissive] = (255, 0, 255)
+            losses[truth & permissive & ~middle] = (0, 100, 255)
+            losses[truth & middle & ~final] = (255, 165, 0)
+            losses[truth & final & ~growth['m5']] = (0, 255, 0)
+            losses[truth & final & growth['m5']] = (255, 255, 255)
+            st.image(losses, caption='Etapas da perda em pixels anotados. Magenta: ausentes de M15 | Azul: perdidos no controle | Laranja: removidos na seleção | Verde: recuperados | Branco: mantidos desde M5')
+            if growth['fallback']:
+                st.info('M5 vazia. M15 foi preservada antes da seleção estrutural.')
+    elif 'recovery_main' in stages:
+        from src.candidate_recovery import recovery_metrics, recovery_table
+        st.json(recovery_metrics(stages, inspected['truth'], inspected['prediction']))
+        recovery = stages['recovery_components']
+        if recovery is not None:
+            rows = recovery_table(recovery)
+            if rows:
+                st.dataframe(pd.DataFrame(rows), use_container_width=True)
+                ident = st.selectbox('Componente Guided Filter', [row['ID'] for row in rows], key='guided_component')
+                selected = recovery['labels'] == ident
+                detail = inspected['image'].copy()
+                detail[~selected] //= 4
+                st.image(detail, caption=f'Candidato {ident} sobre RGB')
+            else:
+                st.info('F32 está vazia.')
+    else:
+        st.json(fusion_metrics(stages, inspected['truth'], inspected['prediction']))
+    details = stages['fusion_components']
+    if details is not None:
+        evidence = [key for key in ('G', 'D') if key in details['shared']]
+        st.caption('Evidência do suporte diferencial: ' + ' ∪ '.join(evidence))
+        rows = component_table(details)
+        if rows:
+            st.dataframe(pd.DataFrame(rows), use_container_width=True)
+        else:
+            st.info('A máscara candidata está vazia.')
+
+
+def _branch_diagnostics(inspected):
+    from src.branch_refinement import branch_metrics
+    stages = inspected['stages']
+    truth = inspected['truth'] != 0
+    removed = stages['branch_main'] & (inspected['prediction'] == 0)
+    overlay = np.zeros((*truth.shape,3), np.uint8)
+    overlay[removed & ~truth] = (0,255,0)
+    overlay[removed & truth] = (255,0,0)
+    st.image(overlay, caption='Verde: FP removidos | Vermelho: TP removidos')
+    st.json(branch_metrics(stages,truth,inspected['prediction']))
+    records = stages['branches']
+    if not records:
+        st.info('Nenhum caminho terminal para inspecionar.')
+        return
+    index = st.selectbox('Caminho terminal',range(len(records)),
+                         format_func=lambda i: f"{i+1} · componente {records[i]['component']} · {records[i]['endpoint']}",
+                         key='branch_path')
+    row = records[index]
+    st.json({key:value for key,value in row.items() if not key.startswith('_')})
+    if '_region' in row:
+        roi, region = row['_region']
+        _, sample, reference = row['_samples']
+        preview = inspected['image'].copy()
+        preview[roi][region] = (255,165,0)
+        preview[roi][sample] = (255,255,0)
+        preview[roi][reference] = (0,255,255)
+        st.image(preview,caption='Laranja: região associada | Amarelo: amostras do ramo | Ciano: amostras locais de referência')
+
+
 def _stages_tab(inspected):
     stages = inspected['stages']
     values = stages.get('diagnostic_values') or {}
     params = inspected['parameters']
     if 'differential_stages' in stages:
+        st.json(params)
         st.json(values)
+        if 'branch_main' in stages:
+            _branch_diagnostics(inspected)
+        if 'fusion_masks' in stages:
+            if stages.get('local_group') == 'B':
+                _fusion_diagnostics({**inspected,'prediction':stages['local_reference'].astype(np.uint8)})
+            else:
+                _fusion_diagnostics(inspected)
+        if 'local_group' in stages:
+            from src.local_contrast_recovery import local_metrics
+            st.json(local_metrics(stages,inspected['truth'],inspected['prediction']))
+        if 'connection_values' in stages:
+            _connection_diagnostics(inspected)
+        if 'structural_labels' in stages:
+            _structural_diagnostics(inspected)
+        if 'refinement_seeds' in stages:
+            from src.adaptive_refinement import refinement_metrics
+            st.json(refinement_metrics(stages, inspected['truth'], inspected['prediction']))
+            removed = stages['removed_mask'] != 0
+            truth = inspected['truth'] != 0
+            overlay = np.zeros((*truth.shape, 3), np.uint8)
+            overlay[inspected['prediction'] != 0] = (255, 255, 255)
+            overlay[removed & ~truth] = (0, 255, 0)
+            overlay[removed & truth] = (255, 0, 0)
+            st.image(overlay, caption='Branco: mantidos | Verde: FP removidos | Vermelho: TP removidos | Preto: demais')
         if 'recovered_mask' in stages:
             truth = inspected['truth'] != 0
             recovered = stages['recovered_mask'] != 0
@@ -425,8 +630,14 @@ def _comparison_tab(image_id, entries, current_entry, inspected):
             st.warning(f'{key[0]} / {key[1]} não contém {image_id}; essa configuração foi ignorada para manter a comparação na mesma imagem.')
             continue
         method=entry['method']; params=entry['parameters']
-        result = _inspect_one(image_id, method, json.dumps(params, sort_keys=True),
-                              str(SPLIT), SPLIT.stat().st_mtime_ns)
+        try:
+            result = _inspect_one(image_id, method, json.dumps(params, sort_keys=True),
+                                  str(SPLIT), SPLIT.stat().st_mtime_ns)
+        except Exception as exc:
+            st.error(f'Falha ao comparar {key[0]} / {key[1]}: {type(exc).__name__}: {exc}')
+            with st.expander('Traceback completo'):
+                st.exception(exc)
+            continue
         stored=read_image_row(entry,image_id)
         column = columns[index % len(columns)]
         with column:
@@ -750,6 +961,8 @@ def main():
                                      str(SPLIT), SPLIT.stat().st_mtime_ns)
         except Exception as exc:
             st.error(f'Falha ao inspecionar {image_id}: {type(exc).__name__}: {exc}')
+            with st.expander('Traceback completo'):
+                st.exception(exc)
 
     overview_tab, stages_tab, compare_tab, components_tab, stats_tab, chromatic_tab = st.tabs(
         ['Visão geral', 'Etapas do processamento', 'Comparação de métodos',

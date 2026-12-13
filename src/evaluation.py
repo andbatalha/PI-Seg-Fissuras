@@ -1,7 +1,7 @@
 """Binary pixel-level metrics and aggregation for crack masks."""
 import numpy as np
 
-ISOLATED_METHODS = frozenset({'E06.1', 'E06.2', 'E04.2', 'E06.4'})
+ISOLATED_METHODS = frozenset({'E06.1', 'E06.2', 'E04.2', 'E06.4', 'E05.2', 'E07.1', 'E07.2', 'E08.1', 'E08.2', 'E10.1', 'E10.2', 'E10.3'})
 RECOVERY_FIELDS = ('seed_pixels', 'candidate_pixels', 'recovered_pixels', 'additional_tp',
                    'additional_fp', 'recovery_precision', 'propagation_steps', 'propagation_end')
 
@@ -122,8 +122,32 @@ def summarize_evaluation(per_image):
     result['crack'] = global_metrics
     result['background'] = calculate_metrics({'TP':result['counts']['TN'],'TN':result['counts']['TP'],
                                                'FP':result['counts']['FN'],'FN':result['counts']['FP']})
+    if all('used_connections' in row for row in per_image):
+        from .skeleton_connections import summarize_connections
+        result['connections'] = summarize_connections(per_image)
+    if all(row.get('local_evaluation') for row in per_image):
+        from .local_contrast_recovery import summarize_local
+        result['local_contrast'] = summarize_local(per_image)
+    if all('branch_diagnostics' in row for row in per_image):
+        from .branch_refinement import summarize_branches
+        result['branches'] = summarize_branches(per_image)
+    if all(row.get('growth_evaluation') for row in per_image):
+        from .growth_control import summarize_growth
+        result['fusion'] = summarize_growth(per_image)
+    elif all('guided_candidates' in row for row in per_image):
+        from .candidate_recovery import summarize_recovery as summarize_candidates
+        result['fusion'] = summarize_candidates(per_image)
+    elif all('fusion_diagnostics' in row for row in per_image):
+        from .consensus_fusion import summarize_fusion
+        result['fusion'] = summarize_fusion(per_image)
     isolated = summarize_isolated(per_image)
-    if all('seed_pixels' in row for row in per_image):
+    if all('skeleton_pixels' in row for row in per_image):
+        from .structural_filter import summarize_structural
+        result['structural'] = summarize_structural(per_image)
+    if all('refinement_diagnostics' in row for row in per_image):
+        from .adaptive_refinement import summarize_refinement
+        result['refinement'] = summarize_refinement(per_image)
+    if all(all(field in row for field in RECOVERY_FIELDS) for row in per_image):
         result['recovery'] = summarize_recovery(per_image)
     if isolated is not None:
         result['isolated_false_detections'] = isolated

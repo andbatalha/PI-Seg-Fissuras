@@ -9,6 +9,14 @@ FAVORITES = ROOT / 'results/cracks4k/experiment_favorites.json'
 
 
 def family(run_id, config):
+    if {'E10.1', 'E10.2', 'E10.3'}.intersection([*(config.get('methods') or []), *(config.get('method_mapping') or {}).values()]):
+        return 'E10'
+    if {'E08.1', 'E08.2'}.intersection([*(config.get('methods') or []), *(config.get('method_mapping') or {}).values()]):
+        return 'E08'
+    if {'E07.1', 'E07.2'}.intersection([*(config.get('methods') or []), *(config.get('method_mapping') or {}).values()]):
+        return 'E07'
+    if 'E05.2' in (config.get('methods') or []) or 'E05.2' in (config.get('method_mapping') or {}).values():
+        return 'E05'
     if 'E04.2' in (config.get('methods') or []) or 'E04.2' in (config.get('method_mapping') or {}).values():
         return 'E04'
     if {'E06.1', 'E06.2', 'E06.4'}.intersection([*(config.get('methods') or []), *(config.get('method_mapping') or {}).values()]):

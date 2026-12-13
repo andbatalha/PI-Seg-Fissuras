@@ -48,16 +48,44 @@ def _process_one(task):
             record['category'])
         started = time.perf_counter()
         reconstructing = method_id == 'E04.2' and (params or {}).get('strategy') != 'control'
-        if reconstructing:
+        if reconstructing or method_id in ('E05.2', 'E07.1', 'E07.2', 'E08.1', 'E08.2', 'E10.1', 'E10.2', 'E10.3'):
             prediction, stages, _ = segment(image, method_id, params, return_intermediates=True)
         else:
             prediction = segment(image, method_id, params)
         processing_seconds = time.perf_counter() - started
         counts = calculate_evaluation_counts(truth, prediction)
         isolated = isolated_false_detections(prediction, truth, counts['FP']) if method_id in ISOLATED_METHODS else {}
+        refinement = {}
+        if method_id == 'E05.2':
+            from .adaptive_refinement import refinement_metrics
+            refinement = refinement_metrics(stages, truth, prediction)
+        structural = {}
+        if method_id == 'E07.1':
+            from .structural_filter import structural_metrics
+            structural = structural_metrics(stages, truth, prediction)
+        connections = {}
+        if method_id == 'E07.2':
+            from .skeleton_connections import connection_metrics
+            connections = connection_metrics(stages, truth, prediction)
+        fusion = {}
+        if method_id == 'E08.1':
+            from .consensus_fusion import fusion_metrics
+            fusion = fusion_metrics(stages, truth, prediction)
+        if method_id == 'E08.2':
+            from .candidate_recovery import recovery_metrics as candidate_metrics
+            fusion = candidate_metrics(stages, truth, prediction)
+        if method_id == 'E10.1':
+            from .growth_control import growth_metrics
+            fusion = {**growth_metrics(stages, truth, prediction), 'growth_evaluation': True}
+        if method_id == 'E10.2':
+            from .branch_refinement import branch_metrics
+            fusion = branch_metrics(stages, truth, prediction)
+        if method_id == 'E10.3':
+            from .local_contrast_recovery import local_metrics
+            fusion = {**local_metrics(stages, truth, prediction), 'local_evaluation': True}
         recovery = recovery_metrics(stages, truth) if reconstructing else {}
         return {'id': image_id, 'category': record['category'], 'counts': counts,
-                'metrics': calculate_metrics(counts), **isolated, **recovery,
+                'metrics': calculate_metrics(counts), **isolated, **recovery, **refinement, **structural, **connections, **fusion,
                 'predicted_crack_fraction': float(prediction.mean()),
                 'processing_seconds': processing_seconds}
     except Exception as exc:
@@ -192,6 +220,31 @@ def _save(method_ids, params_by_method, partition, seed, limit, per_method, elap
     extra_fields = ISOLATED_FIELDS if ISOLATED_METHODS.intersection(method_ids) else ()
     if 'E04.2' in method_ids:
         extra_fields += RECOVERY_FIELDS
+    if 'E05.2' in method_ids:
+        from .adaptive_refinement import REFINEMENT_COUNTS, REFINEMENT_RATIOS
+        extra_fields += REFINEMENT_COUNTS + tuple(REFINEMENT_RATIOS) + ('refinement_diagnostics',)
+    if 'E07.1' in method_ids:
+        from .structural_filter import STRUCTURAL_COUNTS, STRUCTURAL_RATIOS
+        extra_fields += STRUCTURAL_COUNTS + tuple(STRUCTURAL_RATIOS)
+    if 'E07.2' in method_ids:
+        from .skeleton_connections import COUNTS, DERIVED
+        extra_fields += COUNTS + DERIVED
+    if 'E08.1' in method_ids:
+        from .consensus_fusion import FIELDS
+        extra_fields += FIELDS + ('fusion_diagnostics',)
+    if 'E08.2' in method_ids:
+        from .candidate_recovery import FIELDS
+        extra_fields += FIELDS + ('fusion_diagnostics',)
+    if 'E10.1' in method_ids:
+        from .growth_control import FIELDS
+        extra_fields += FIELDS + ('fusion_diagnostics',)
+    if 'E10.2' in method_ids:
+        from .branch_refinement import FIELDS
+        extra_fields += FIELDS + ('branch_diagnostics',)
+    if 'E10.3' in method_ids:
+        from .local_contrast_recovery import FIELDS
+        extra_fields += FIELDS
+    extra_fields = tuple(dict.fromkeys(extra_fields))
     fields.extend(extra_fields)
     stream=io.StringIO(newline='')
     writer=csv.DictWriter(stream,fieldnames=fields);writer.writeheader()
@@ -204,7 +257,7 @@ def _save(method_ids, params_by_method, partition, seed, limit, per_method, elap
                              'Recall':item_metrics.get('Recall'),'F1':item_metrics.get('F1'),
                              'FPR':item_metrics.get('FPR'),'predicted_crack_fraction':item.get('predicted_crack_fraction'),
                              'processing_seconds':item.get('processing_seconds'),
-                             **{key:item.get(key) for key in extra_fields}})
+                             **{key:json.dumps(item.get(key), ensure_ascii=False) if key in ('refinement_diagnostics', 'fusion_diagnostics', 'branch_diagnostics') else item.get(key) for key in extra_fields}})
     artifacts['per_image.csv']=stream.getvalue()
     if len(method_ids)>1:
         fields=['method','IoU_Crack','F1','Precision','Recall','negative_FPR','negative_empty_prediction_fraction','mean_seconds_per_image']

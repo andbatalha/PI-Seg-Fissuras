@@ -33,6 +33,12 @@ def reconstruct(strong_mask, weak_mask, connectivity=8, max_steps=None):
         current = following
 
 
+def weak_candidates_a(stages, delta):
+    values = stages['diagnostic_values']
+    threshold = min(int(values['otsu_threshold']), int(np.ceil(values['contrast_threshold'])) - 1)
+    return threshold, threshold + delta, stages['preprocessed'] <= threshold + delta
+
+
 def segment_hysteresis(image, params, diagnostics):
     strategy = params['strategy']
     source = params['seed_method']
@@ -48,10 +54,7 @@ def segment_hysteresis(image, params, diagnostics):
     threshold = values.get('otsu_threshold')
     delta = params.get('threshold_delta', 0)
     if strategy == 'A':
-        contrast = values['contrast_threshold']
-        threshold = min(int(threshold), int(np.ceil(contrast)) - 1)
-        weak_threshold = threshold + delta
-        weak = stages['preprocessed'] <= weak_threshold
+        threshold, weak_threshold, weak = weak_candidates_a(stages, delta)
         source_stages = stages['diagnostic_stages']
         panels = [(key, title, source_stages[key]) for key, title in (
             ('grayscale', 'Grayscale'), ('gaussian', 'Gaussian'), ('otsu_mask', 'Máscara de Otsu'),

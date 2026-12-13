@@ -4,6 +4,14 @@ import numpy as np
 from . import preprocessing as prep
 
 METHODS = {
+ 'E10.3': 'Recuperacao por sementes e contraste local',
+ 'E10.2': 'Refinamento localizado de ramificacoes',
+ 'E10.1': 'Controle de crescimento lateral',
+ 'E08.2': 'Recuperacao de candidatos',
+ 'E08.1': 'Fusao por consenso e evidencia estrutural',
+ 'E07.2': 'Conexao condicionada de esqueletos',
+ 'E07.1': 'Filtragem estrutural por esqueletização',
+ 'E05.2': 'Refinamento adaptativo por intensidade e cor',
  'B00.01': 'Grayscale + Otsu', 'B00.02': 'CLAHE + Otsu',
  'B00.03': 'Limiarização adaptativa', 'B00.04': 'Black Hat + Otsu',
  'B00.05': 'Gabor + Otsu', 'B00.06': 'Frangi + Otsu',
@@ -27,6 +35,16 @@ METHODS = {
  'E06.4': 'Filtragem com preservação de bordas + Otsu',
 }
 DEFAULTS = {
+ 'E10.3': {},
+ 'E10.2': {},
+ 'E10.1': {},
+ 'E08.2': {},
+ 'E08.1': {},
+ 'E07.2': {'sigma':6, 'contrast_offset':35, 'connectivity':8, 'preliminary_min_area':32,
+           'min_group_skeleton_pixels':256, 'tangent_steps':10, 'min_tangent_steps':3,
+           'corridor_radius':3, 'threshold_delta':5, 'max_gap':16, 'max_angle':30, 'min_support':0.70},
+ 'E07.1': {'sigma':6, 'contrast_offset':35, 'min_area':4096, 'connectivity':8, 'strategy':'A', 'preliminary_min_area':32, 'min_skeleton_pixels':128},
+ 'E05.2': {},
  'E06.4': {'filter':'gaussian', 'contrast_offset':35, 'min_area':4096, 'connectivity':8},
  'E04.2': {'strategy': 'A', 'seed_method': 'B00.10', 'seed_reference': 'E02.6-05',
            'seed_parameters': {'sigma':4, 'contrast_offset':35, 'min_area':4096, 'connectivity':8},
@@ -87,6 +105,30 @@ def segment(image_rgb, method_id, parameters=None, return_intermediates=False):
         stages['diagnostic_stages']['otsu_mask'] = (stages['preprocessed'] <= stages['otsu_threshold']).astype(np.uint8)
         used = {**used, **params}
         return mask, {**stages, 'parameters': used}, used
+    if method_id == 'E10.3':
+        from .local_contrast_recovery import segment_local_contrast
+        return segment_local_contrast(image_rgb, params, return_intermediates)
+    if method_id == 'E10.2':
+        from .branch_refinement import segment_branches
+        return segment_branches(image_rgb, params, return_intermediates)
+    if method_id == 'E10.1':
+        from .growth_control import segment_growth
+        return segment_growth(image_rgb, params, return_intermediates)
+    if method_id == 'E08.2':
+        from .candidate_recovery import segment_recovery
+        return segment_recovery(image_rgb, params, return_intermediates)
+    if method_id == 'E08.1':
+        from .consensus_fusion import segment_fusion
+        return segment_fusion(image_rgb, params, return_intermediates)
+    if method_id == 'E07.2':
+        from .skeleton_connections import segment_connections
+        return segment_connections(image_rgb, params, return_intermediates)
+    if method_id == 'E07.1':
+        from .structural_filter import segment_structural
+        return segment_structural(image_rgb, params, return_intermediates)
+    if method_id == 'E05.2':
+        from .adaptive_refinement import segment_refinement
+        return segment_refinement(image_rgb, params, return_intermediates)
     if method_id == 'E04.2':
         from .hysteresis import segment_hysteresis
         return segment_hysteresis(image_rgb, params, return_intermediates)
