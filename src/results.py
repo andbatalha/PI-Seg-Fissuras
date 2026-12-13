@@ -7,7 +7,7 @@ import json
 import cv2
 import skimage
 
-from .dataset.partitions import ROOT, SEED
+from .dataset.partitions import PARTITIONS, ROOT, SEED
 from .evaluation import ISOLATED_FIELDS, summarize_evaluation
 from .segmentation import BASELINE, METHODS, PROPOSED, method_parameters
 
@@ -30,10 +30,13 @@ def csv_text(rows, fields):
     return stream.getvalue()
 
 
-def save_checkpoint(folder, partition, methods, expected, results, status, processing):
+def save_checkpoint(folder, partition, methods, expected, results, status, processing, *, variants=None):
     metrics = {method:summarize_evaluation(rows) for method,rows in results.items() if rows}
     per_image, comparison = [], []
-    for method,rows in results.items():
+    for method in methods:
+        if method not in results:
+            continue
+        rows = results[method]
         per_image.extend({'method':method,'id':row['id'],'category':row['category'],
                           **row['counts'],**row['metrics'],
                           'processing_seconds':row['processing_seconds'],
@@ -47,7 +50,8 @@ def save_checkpoint(folder, partition, methods, expected, results, status, proce
         'run_id':folder.name, 'created_at':datetime.now(timezone.utc).isoformat(),
         'partition':partition, 'seed':SEED, 'scope':'full', 'categories':['positive','negative'],
         'methods':list(results), 'requested_methods':methods, 'expected_images_per_method':expected,
-        'parameters':{method:method_parameters(method) for method in methods},
+        'parameters':{method:(method_parameters(method) if variants is None else variants[method]['parameters'])
+                      for method in methods},
         'references':{BASELINE:'E02.6-11', PROPOSED:PROPOSED},
         'image_ids':{method:[row['id'] for row in rows] for method,rows in results.items()},
         'category_counts':{method:{category:sum(row['category']==category for row in rows)
@@ -55,10 +59,25 @@ def save_checkpoint(folder, partition, methods, expected, results, status, proce
         'processing':processing, 'evaluation_status':status,
         'libraries':{'opencv':cv2.__version__, 'scikit_image':skimage.__version__},
     }
+    comparison_fields = ()
+    if variants is not None:
+        config['variants'] = variants
+        iou = {key:summary['global']['IoU'] for key,summary in metrics.items()
+               if status[key]['complete'] and summary['global']['IoU'] is not None}
+        config['iou_differences_pp'] = {key:{other:100*(value-reference) for other,reference in iou.items()}
+                                        for key,value in iou.items()}
+        for row in comparison:
+            key = row['method']
+            row.update(description=variants[key]['description'], origin=variants[key]['origin'],
+                       IoU_positive=((metrics.get(key,{}).get('positive') or {}).get('metrics') or {}).get('IoU'),
+                       IoU_delta_A0_pp=config['iou_differences_pp'].get(key,{}).get('A0'),
+                       IoU_delta_A6_pp=config['iou_differences_pp'].get(key,{}).get('A6'))
+        comparison_fields = ('description','origin','IoU_positive','IoU_delta_A0_pp','IoU_delta_A6_pp')
     atomic_write(folder/'per_image.csv', csv_text(per_image, (
         'method','id','category',*COUNT_FIELDS,*METRIC_FIELDS,'processing_seconds',*ISOLATED_FIELDS)))
     atomic_write(folder/'comparison.csv', csv_text(comparison, (
-        'method','images','expected_images','failures','complete','processing_seconds',*COUNT_FIELDS,*METRIC_FIELDS)))
+        'method','images','expected_images','failures','complete','processing_seconds',
+        *COUNT_FIELDS,*METRIC_FIELDS,*comparison_fields)))
     atomic_write(folder/'metrics.json', json.dumps(metrics,ensure_ascii=False,indent=2))
     atomic_write(folder/'configuration.json', json.dumps(config,ensure_ascii=False,indent=2))
 
@@ -77,7 +96,7 @@ def compatible_runs(partition=None, root=RESULTS):
         except (OSError, ValueError):
             continue
         split = config.get('partition')
-        if split not in {'train','val'} or (partition and partition != split):
+        if split not in PARTITIONS or (partition and partition != split):
             continue
         params = config.get('parameters') or {}
         for saved_id in config.get('methods') or []:

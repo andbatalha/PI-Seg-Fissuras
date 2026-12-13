@@ -2,6 +2,7 @@
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime
+from functools import partial
 import time
 import traceback
 
@@ -32,6 +33,11 @@ def process_image(method, row):
 
 def evaluate(method, rows, executor=None, *, progress=True):
     """Avalia os registros fornecidos e separa falhas de resultados válidos."""
+    return evaluate_rows(partial(process_image,method),rows,executor, label=METHODS[method],progress=progress)
+
+
+def evaluate_rows(process, rows, executor=None, *, label, progress=True):
+    """Executa uma tarefa por imagem, com o mesmo limite de tarefas pendentes."""
     start = time.perf_counter()
     results, failures = [], []
 
@@ -43,19 +49,19 @@ def evaluate(method, rows, executor=None, *, progress=True):
                 raise
             failures.append({'id':row['id'], 'error':str(exc)})
         if progress:
-            print(f'\r{METHODS[method]}: {len(results)+len(failures)}/{len(rows)} | falhas: {len(failures)}',
+            print(f'\r{label}: {len(results)+len(failures)}/{len(rows)} | falhas: {len(failures)}',
                   end='',flush=True)
 
     if executor is None:
         for row in rows:
-            collect(row,lambda:process_image(method,row))
+            collect(row,lambda:process(row))
     else:
         queue = iter(rows)
         active = {}
         def submit():
             row = next(queue,None)
             if row is not None:
-                active[executor.submit(process_image,method,row)] = row
+                active[executor.submit(process,row)] = row
         for _ in range(2*WORKERS):
             submit()
         try:
@@ -147,11 +153,14 @@ def evaluate_menu(compare):
     methods = list(METHODS) if compare else [select_method()]
     if None in methods:
         return
-    default = datetime.now().strftime('%Y%m%d_%H%M%S')
+    total = len(rows_for(partition))
+    default = 'FINAL_TEST' if compare and partition == 'test' else datetime.now().strftime('%Y%m%d_%H%M%S')
     run_id = input(f'Nome da execução [{default}] (0 volta): ').strip() or default
     if run_id == '0':
         return
-    print(f'{PARTITIONS[partition]} completa, ambas as categorias, seed {SEED}, {WORKERS} workers.')
+    print(f'{PARTITIONS[partition]} | Partição completa | {total:,} imagens por método | '
+          f'{total*len(methods):,} avaliações | Ambas as categorias | Seed {SEED} | '
+          f'{WORKERS} workers | OpenCV: 1 thread por worker'.replace(',', '.'))
     if input('Iniciar avaliação? [s/N] ').strip().lower() != 's':
         return
     print('Resultados em',run_evaluation(partition,methods,run_id))
@@ -175,14 +184,18 @@ def dataset_info():
         rows = rows_for(key)
         positives = sum(row['category']=='positive' for row in rows)
         print(f'{label}: {len(rows)} imagens, {positives} positivas e {len(rows)-positives} negativas.')
-    print('Teste independente reservado: 1690 imagens.')
+
+
+def ablation_menu():
+    from .ablation import run
+    run()
 
 
 def run_menu():
     options = [('Informações do dataset',dataset_info), ('Segmentar uma imagem',segment_one),
                ('Avaliar um conjunto de imagens',lambda:evaluate_menu(False)),
                ('Comparar baseline e método proposto',lambda:evaluate_menu(True)),
-               ('Consultar resultados',show_results)]
+               ('Consultar resultados',show_results), ('Estudo de ablação na validação',ablation_menu)]
     while True:
         print('\nCracks-4K\n'+'\n'.join(f'{i}. {label}' for i,(label,_) in enumerate(options,1))+'\n0. Sair')
         choice = input('Opção: ').strip()

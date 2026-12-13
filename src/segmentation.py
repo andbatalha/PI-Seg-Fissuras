@@ -60,7 +60,7 @@ def structural_selection(candidate, evidence, thresholds):
     structural, supported = lengths >= thresholds[0], support >= thresholds[1]
     structural[0] = supported[0] = False
     accepted = structural | supported
-    return accepted[labels].astype(np.uint8), (areas,lengths,shared,support,structural,supported,accepted)
+    return accepted[labels].astype(np.uint8), (areas,lengths,shared,support,structural,supported,accepted), labels
 
 
 def segment(image, method, return_intermediates=False):
@@ -95,9 +95,9 @@ def segment(image, method, return_intermediates=False):
             allowed = m5 | near
             middle = reconstruct(m5, allowed, 8)
         median = median_evidence(image, params['median'])
-        result, details = structural_selection(middle, median, params['selection'])
+        result, details, labels = structural_selection(middle, median, params['selection'])
         if return_intermediates:
-            diagnostics.update(components=details, fallback=fallback)
+            diagnostics.update(components=details, component_labels=labels, fallback=fallback)
             stages.append(('seed_mask','Sementes após o filtro de área',seed))
             stages.extend((key+'_mask', title, mask.astype(np.uint8)) for key,title,mask in (
                 ('m5','Conservadora M5',m5), ('m15','Permissiva M15',m15), ('q','Acréscimos disponíveis Q',q),
