@@ -1,6 +1,7 @@
 """Inspetor dos métodos finais em treinamento e validação."""
 import csv
 import json
+from random import choice
 
 import numpy as np
 import streamlit as st
@@ -107,9 +108,6 @@ def main():
         by_id = {row['id']:row for row in rows_for(partition) if row['id'] in saved
                  and query in row['id'].casefold()
                  and (category=='Todas' or row['category']==('positive' if category=='Positiva' else 'negative'))}
-        if not by_id:
-            st.info('Nenhuma máscara salva para esta seleção.')
-            return
         if metric == 'ID':
             ids = sorted(by_id,reverse=not ascending)
         else:
@@ -117,14 +115,20 @@ def main():
                 value = saved[ident][metric]
                 return (not value,float(value)*(1 if ascending else -1) if value else 0,ident)
             ids = sorted(by_id,key=sort_key)
-        if st.session_state.get('image_id') not in by_id:
+        if ids and st.session_state.get('image_id') not in by_id:
             st.session_state['image_id'] = ids[0]
-        position = ids.index(st.session_state['image_id'])
-        previous, following = st.sidebar.columns(2)
-        previous.button('Anterior',disabled=position==0,
+        position = ids.index(st.session_state['image_id']) if ids else 0
+        previous, random_image, following = st.sidebar.columns(3)
+        previous.button('Anterior',disabled=position==0,width='stretch',
                         on_click=lambda:st.session_state.update(image_id=ids[position-1]))
-        following.button('Próxima',disabled=position==len(ids)-1,
+        random_image.button('Aleatória',disabled=len(ids)<2,width='stretch',
+                            on_click=lambda:st.session_state.update(
+                                image_id=choice(ids[:position] + ids[position+1:])))
+        following.button('Próxima',disabled=position>=len(ids)-1,width='stretch',
                          on_click=lambda:st.session_state.update(image_id=ids[position+1]))
+        if not ids:
+            st.info('Nenhuma máscara salva para esta seleção.')
+            return
         ident = st.sidebar.selectbox('Imagem',ids,key='image_id')
         row, record = by_id[ident], saved[ident]
         if any(row[key] != record[key] for key in ('category','image_path','mask_path')):
