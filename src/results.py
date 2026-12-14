@@ -9,6 +9,7 @@ import skimage
 
 from .dataset.partitions import ROOT, SEED
 from .evaluation import summarize_evaluation
+from .image_io import read_image_file
 from .segmentation import PROPOSED, method_parameters
 
 RESULTS = ROOT / 'results' / 'segmentation'
@@ -31,8 +32,7 @@ def write_mask(folder, image_id, mask):
 def read_mask(folder, row):
     if row['prediction_path'] != mask_path(row['id']):
         raise ValueError('Caminho da predição incompatível com o ID.')
-    data = np.frombuffer((folder/row['prediction_path']).read_bytes(),dtype=np.uint8)
-    mask = cv2.imdecode(data,cv2.IMREAD_GRAYSCALE)
+    mask = read_image_file(folder/row['prediction_path'], cv2.IMREAD_GRAYSCALE)
     if mask is None or not np.isin(mask,(0,255)).all():
         raise ValueError('PNG de predição inválido.')
     return (mask != 0).astype(np.uint8)

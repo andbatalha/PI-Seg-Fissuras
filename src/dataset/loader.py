@@ -1,13 +1,23 @@
-﻿from pathlib import Path
-
-import cv2
+﻿import cv2
 import numpy as np
+
+from ..image_io import read_image_file
+
+
+def _load_required(path, flags, error_message):
+    try:
+        image = read_image_file(path, flags)
+    except OSError as error:
+        raise FileNotFoundError(error_message) from error
+    if image is None:
+        raise FileNotFoundError(error_message)
+    return image
 
 
 def load_image(image_path):
-    image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
-    if image is None:
-        raise FileNotFoundError(f'Não foi possível abrir a imagem: {image_path}')
+    image = _load_required(
+        image_path, cv2.IMREAD_COLOR, f'Não foi possível abrir a imagem: {image_path}'
+    )
     image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3:
         raise ValueError(f'Imagem fora do contrato RGB uint8 HxWx3: {image_path}')
@@ -16,9 +26,9 @@ def load_image(image_path):
 
 def load_label(label_path):
     """Load a grayscale mask and map its nonzero pixels to Crack=1."""
-    label = cv2.imread(str(label_path), cv2.IMREAD_GRAYSCALE)
-    if label is None:
-        raise FileNotFoundError(f'Não foi possível abrir a máscara: {label_path}')
+    label = _load_required(
+        label_path, cv2.IMREAD_GRAYSCALE, f'Não foi possível abrir a máscara: {label_path}'
+    )
     values = np.unique(label)
     if not set(map(int, values)).issubset({0, 1, 255}):
         raise ValueError(f'Valores inesperados na máscara {label_path}: {values}')
