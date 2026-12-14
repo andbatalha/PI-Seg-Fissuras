@@ -1,6 +1,5 @@
 """Compara a versão final à revisão experimental sem trocar de branch."""
 import csv
-from concurrent.futures import ProcessPoolExecutor
 import json
 from pathlib import Path
 import random
@@ -16,12 +15,12 @@ from skimage.morphology import skeletonize
 
 from src.dataset.partitions import DATASET, ROOT, SEED, read_sample, rows_for
 from src.evaluation import calculate_evaluation_counts, calculate_metrics
-from src.experiment_runner import WORKERS, evaluate, run_menu, worker_init
-from src.results import RESULTS, compatible_runs, save_checkpoint
-from src.segmentation import BASELINE, PROPOSED, method_parameters, segment
+from src.experiment_runner import WORKERS, process_partition, run_menu
+from src.results import read_mask
+from src.segmentation import PROPOSED, method_parameters, segment
 
 REVISION = 'ae24345'
-SOURCES = {BASELINE:('E02.6','E02.6-11','B00.10'), PROPOSED:('E10.1','E10.1-B-02','E10.1')}
+RESULTS = ROOT/'results'/'cracks4k'/'experiments'
 REFERENCE_SCRIPT = """
 import json, sys
 from pathlib import Path
@@ -89,44 +88,35 @@ def select_cases(validation):
     return [(by_id[ident],', '.join(labels)) for ident,labels in selected.items()]
 
 
-def check_interfaces(row):
+def check_interfaces(row, operational_root):
     from streamlit.testing.v1 import AppTest
 
-    choices = ['1','2','2','2',row['id'],'0']
-    with patch('builtins.input',side_effect=choices), patch('src.visualize_sample.show_sample') as view:
+    choices = ['1','2','2','0']
+    with patch('builtins.input',side_effect=choices), patch(
+            'src.experiment_runner.process_partition',return_value=(operational_root,[],[],{},0)) as process:
         run_menu()
-    assert view.call_count == 1
-    assert any(key=='m15_mask' for key,_,_ in view.call_args.args[4]['panels'])
-
-    app = AppTest.from_file(str(ROOT/'src'/'inspector_app.py'),default_timeout=60).run()
-    assert not app.exception and not app.error
-    app.sidebar.selectbox[0].select('val')
-    app.sidebar.selectbox[1].select(PROPOSED)
-    app.run()
-    assert not app.exception and not app.error
-    app.sidebar.selectbox(key='image_id').select(row['id']).run()
-    assert not app.exception and not app.error
-    app.checkbox[0].check().run()
-    assert not app.exception and not app.error
-    assert [tab.label for tab in app.tabs] == ['Visão geral','Etapas intermediárias','Comparação']
-    print('Menu (consulta/segmentação) e inspetor Streamlit (partição, etapas e comparação) verificados.')
+    assert process.call_args.args[0] == 'val'
+    app_file = str(ROOT/'src'/'inspector_app.py')
+    with patch('src.results.RESULTS',operational_root):
+        app = AppTest.from_file(app_file,default_timeout=60).run()
+        assert not app.exception and not app.error and app.info
+        app.sidebar.selectbox[0].select('val').run()
+        app.sidebar.text_input[0].set_value(row['id']).run()
+        assert not app.exception and not app.error
+        app.checkbox[0].check().run()
+        assert not app.exception and not app.error
+        assert app.sidebar.selectbox(key='image_id').value == row['id']
+        assert any('diferencial mediano' in item.value for item in app.caption)
 
 
 def main():
     cv2.setNumThreads(1)
-    validation = historical_rows('FINAL_VALIDATION',PROPOSED)
-    cases = select_cases(validation)
-    manifests = {}
-    for method,(folder,configuration,source_method) in SOURCES.items():
-        config = json.loads((RESULTS/folder/'configuration.json').read_text(encoding='utf-8-sig'))
-        params = config['parameters'][configuration]
-        assert params == method_parameters(method), f'Parâmetros divergentes: {method}'
-        manifests[method] = {'method':source_method,'parameters':params}
-    baseline_train = historical_rows('E02.6','E02.6-11')
-    for category in ('positive','negative'):
-        row = next(row for row in rows_for('train') if row['category']==category and row['id'] in baseline_train)
-        cases.append((row,f'{category} no treinamento'))
+    historical = historical_rows('FINAL_VALIDATION',PROPOSED)
+    cases = select_cases(historical)
     rows = [row for row,_ in cases]
+    configuration = json.loads((RESULTS/'E10.1'/'configuration.json').read_text(encoding='utf-8-sig'))
+    params = configuration['parameters'][PROPOSED]
+    assert params == method_parameters()
     with tempfile.TemporaryDirectory(prefix='cracks4k-regression-') as tmp:
         folder = Path(tmp)
         archive = folder/'reference.zip'
@@ -135,58 +125,39 @@ def main():
         with zipfile.ZipFile(archive) as package:
             package.extractall(folder)
         manifest = folder/'manifest.json'
-        manifest.write_text(json.dumps({'rows':rows,'methods':manifests}),encoding='utf-8')
+        manifest.write_text(json.dumps({'rows':rows,'methods':{PROPOSED:{'method':'E10.1','parameters':params}}}),
+                            encoding='utf-8')
         script = folder/'reference.py'
         script.write_text(REFERENCE_SCRIPT,encoding='utf-8')
         subprocess.run([sys.executable,'-B',str(script),str(DATASET),str(manifest),str(folder)],
                        cwd=folder,check=True)
         expected = json.loads((folder/'counts.json').read_text(encoding='utf-8'))
+        operational = folder/'operational'
+        target,items,failures,metrics,_ = process_partition('val',rows,root=operational,progress=False)
+        assert not failures and len(items)==len(rows)
+        with (target/'per_image.csv').open(encoding='utf-8',newline='') as stream:
+            records = {row['id']:row for row in csv.DictReader(stream)}
+        assert set(records)=={row['id'] for row in rows}
         with np.load(folder/'masks.npz') as original:
             for i,(row,label) in enumerate(cases):
+                key = f'{i}/{PROPOSED}'
                 image,truth = read_sample(row)
-                for method in SOURCES:
-                    key = f'{i}/{method}'
-                    prediction, stages = segment(image,method,True)
-                    assert np.array_equal(prediction,original[key]), (row['id'],method,'máscara final')
-                    panel_map = {name:pixels for name,_,pixels in stages['panels']}
-                    common = {name.rsplit('/',1)[-1] for name in original.files if name.startswith(key+'/')}
-                    for name in common & panel_map.keys():
-                        assert np.array_equal(panel_map[name],original[key+'/'+name]), (row['id'],method,name)
-                    counts = calculate_evaluation_counts(truth,prediction)
-                    assert counts == expected[key]['counts']
-                    assert calculate_metrics(counts) == expected[key]['metrics']
-                    historical = validation if method == PROPOSED and row['new_partition']=='val' else (
-                        baseline_train if method==BASELINE and row['new_partition']=='train' else {})
-                    if row['id'] in historical:
-                        saved = {name:int(historical[row['id']][name]) for name in counts}
-                        assert counts == saved, (row['id'],method,'contagem do artefato',counts,saved)
-                print(f"{row['new_partition']} | {label} | {row['id']}")
-        with ProcessPoolExecutor(max_workers=WORKERS,initializer=worker_init) as pool:
-            exported, status = {}, {}
-            for method in SOURCES:
-                items,failures,elapsed = evaluate(method,rows,pool,progress=False)
-                index = {item['id']:item for item in items}
-                assert not failures, failures
-                for i,row in enumerate(rows):
-                    assert index[row['id']]['counts'] == expected[f'{i}/{method}']['counts']
-                    assert index[row['id']]['metrics'] == expected[f'{i}/{method}']['metrics']
-                exported[method] = items
-                status[method] = {'failures':failures,'complete':True,'elapsed_seconds':elapsed}
-            assert pool.submit(cv2.getNumThreads).result() == 1
-        checkpoint = folder/'synthetic_checkpoint'
-        checkpoint.mkdir()
-        # Use only validation rows for the temporary checkpoint.
-        for method in exported:
-            ids = {row['id'] for row in rows if row['new_partition']=='val'}
-            exported[method] = [item for item in exported[method] if item['id'] in ids]
-        save_checkpoint(checkpoint,'val',list(SOURCES),len(ids),exported,status,
-                        {'workers':WORKERS,'opencv_threads_per_worker':1})
-        assert len(compatible_runs('val',folder)) == 2
-        with (checkpoint/'per_image.csv').open(encoding='utf-8',newline='') as stream:
-            assert len(list(csv.DictReader(stream))) == len(ids)*len(SOURCES)
-    check_interfaces(rows[0])
-    print(f'{len(rows)} imagens únicas, {len(rows)*len(SOURCES)} comparações pixel a pixel, sem divergências.')
-    print(f'Métricas, matrizes de confusão, etapas comuns e execução com {WORKERS} workers verificadas.')
+                prediction,stages = segment(image,True)
+                record = records[row['id']]
+                assert record['image_path']==row['image_path'] and record['mask_path']==row['mask_path']
+                assert np.array_equal(prediction,original[key]) and np.array_equal(read_mask(target,record),original[key])
+                for name,_,pixels in stages['panels']:
+                    if key+'/'+name in original:
+                        assert np.array_equal(pixels,original[key+'/'+name]),(row['id'],name)
+                counts = expected[key]['counts']
+                assert calculate_evaluation_counts(truth,prediction)==counts
+                assert calculate_metrics(counts)==expected[key]['metrics']
+                assert {k:int(record[k]) for k in counts}==counts
+                assert {k:int(historical[row['id']][k]) for k in counts}==counts
+        assert metrics['counts']=={k:sum(item['counts'][k] for item in items) for k in ('TP','TN','FP','FN')}
+        check_interfaces(rows[0],operational)
+    print(f'{len(rows)} imagens e mascaras PNG identicas a {REVISION}.')
+    print(f'Metricas, etapas, {WORKERS} workers, menu e inspetor verificados.')
 
 
 if __name__ == '__main__':

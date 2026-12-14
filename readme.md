@@ -17,7 +17,7 @@ O menu e o inspetor operam em treinamento, validação e teste. A avaliação co
 
 O split agrupa fotografias pelo prefixo temporal até os segundos. Os manifestos confirmam ausência de sobreposição de IDs, caminhos de imagem e grupos entre as três partições. A avaliação independente concluída está em `FINAL_TEST`, com 1.690 imagens por método e 3.380 avaliações. A opção **6 — Estudo de ablação** usa exclusivamente a validação.
 
-## Métodos definitivos
+## Método da aplicação e referência científica
 
 **Baseline — B00.10, configuração E02.6-11.** Converte para grayscale, suaviza com Gaussian de sigma 6, aplica Otsu para regiões escuras e intersecta o resultado com o contraste estrito abaixo da mediana suavizada menos 35. Mantém componentes de área mínima 4096, com conectividade 8.
 
@@ -45,21 +45,22 @@ python main.py
 python run_inspector.py
 ```
 
-O menu oferece **1** informações do dataset, **2** segmentação individual, **3** avaliação de uma partição, **4** comparação dos dois métodos, **5** consulta de resultados e **0** saída. As opções de avaliação pedem confirmação e gravam `configuration.json`, `metrics.json`, `comparison.csv` e `per_image.csv` em um novo diretório de `results/cracks4k/experiments/`. Uma execução com falhas fica marcada como incompleta. O inspetor mostra a fotografia, o ground truth, a predição, o mapa de erros e as etapas intermediárias. Resultados compatíveis podem ordenar as imagens pelo IoU.
+O menu oferece **1 — Informações do dataset**, **2 — Segmentar uma partição** e **0 — Sair**. Na opção 2, escolha treinamento, validação ou teste. A aplicação usa E10.1-B-02 e grava `configuration.json`, `metrics.json`, `per_image.csv` e os PNGs em `results/segmentation/{train,val,test}/`. O CSV relaciona o ID à imagem, à anotação e ao PNG por caminhos explícitos. Uma execução com falhas fica marcada como incompleta. A substituição pede confirmação e conserva a saída anterior em um diretório oculto. Os relatórios finais são publicados após o processamento da partição.
+
+O inspetor carrega as predições salvas, permite buscar por ID, filtrar por categoria e ordenar pelas métricas. A opção de etapas intermediárias recalcula apenas a imagem selecionada com o mesmo pipeline.
 
 | Componente | Responsabilidade |
 |---|---|
 | `src/dataset/` | Leitura da divisão persistida, imagens e máscaras |
-| `src/preprocessing.py`, `src/segmentation.py` | Operações compartilhadas e os dois métodos |
+| `src/preprocessing.py`, `src/segmentation.py` | Geração das sementes e segmentação E10.1-B-02 |
 | `src/experiment_runner.py`, `src/evaluation.py`, `src/results.py` | Avaliação paralela, métricas e exportação |
 | `src/inspector_app.py`, `src/visualize_sample.py` | Inspeção e visualização individual |
 | `tools/check_final_regression.py` | Comparação com o código experimental extraído em diretório temporário |
-| `src/ablation.py` | Ablação fixa na validação com reaproveitamento das contagens históricas |
 
-A ablação concluída está em `FINAL_ABLATION`. A0 e A6 vêm de avaliações anteriores, A1–A3 foram reconstruídos a partir das contagens individuais e A4/A5 foram processados em conjunto. Para consultar a entrega, use o inspetor ou os arquivos salvos.
+A ablação concluída está em `FINAL_ABLATION`. A0 e A6 vêm de avaliações anteriores, A1–A3 foram reconstruídos a partir das contagens individuais e A4/A5 foram processados em conjunto. A versão científica consolidada, com a execução da ablação, a avaliação da baseline e a documentação final, está preservada no commit `335256d`. O inspetor operacional consulta somente `results/segmentation/`.
 
 Preserve separadamente `data/Cracks-4K/` ou o ZIP e os artefatos de `results/cracks4k/`, que são ignorados pelo Git. Isso inclui os manifestos, métricas e CSVs individuais das execuções finais, além dos diagnósticos e registros históricos. O split está versionado. As versões exatas dos pacotes estão em [requirements.txt](requirements.txt). O manifesto de FINAL_TEST registra OpenCV 5.0.0 e scikit-image 0.26.0.
 
-Para repetir a regressão com o dataset e os artefatos históricos locais, execute `python -B -m tools.check_final_regression`. A amostra consolidada contém 12 imagens de treinamento e validação. Foram comparadas 24 máscaras com igualdade pixel a pixel, além das contagens, métricas e etapas comuns. A execução também verificou o pool de 12 workers, a exportação e as interfaces. O ambiente dessa verificação usou Python 3.11, OpenCV 5.0.0, NumPy 2.4.6, scikit-image 0.26.0, SciPy 1.17.1 e Streamlit 1.68.0.
+Para repetir a regressão com o dataset e os artefatos históricos locais, execute `python -B -m tools.check_final_regression`. O teste operacional compara 10 imagens de validação com as máscaras de E10.1-B-02 em `ae24345`, verifica os PNGs, as contagens, as etapas comuns, o pool de 12 workers, o menu e o inspetor.
 
 Fissuras finas podem desaparecer na geração das sementes. O contraste e a evidência mediana podem incorporar manchas e texturas. O raio de expansão e os critérios por componente foram congelados com base no desenvolvimento do Cracks-4K. O desempenho em outros conjuntos ainda precisa de avaliação.

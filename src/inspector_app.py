@@ -1,20 +1,21 @@
 """Inspetor dos métodos finais em treinamento e validação."""
+import csv
+import json
+
 import numpy as np
 import streamlit as st
 
 from src.dataset.partitions import PARTITIONS, read_sample, rows_for
 from src.evaluation import calculate_evaluation_counts, calculate_metrics
-from src.results import compatible_runs, saved_rows
-from src.segmentation import METHODS, method_parameters, segment
+from src.results import METRICS, RESULTS, read_mask
+from src.segmentation import segment
 from src.visualize_sample import error_map
 
 
-@st.cache_data(max_entries=2, show_spinner='Segmentando a imagem…')
-def inspect(row, method):
-    image, truth = read_sample(row)
-    prediction, stages = segment(image,method,return_intermediates=True)
-    counts = calculate_evaluation_counts(truth,prediction)
-    return image,truth,prediction,stages,counts,calculate_metrics(counts)
+@st.cache_data(max_entries=2, show_spinner='Calculando etapas intermediarias...')
+def inspect_stages(row):
+    image, _ = read_sample(row)
+    return segment(image, return_intermediates=True)
 
 
 def _image(container, data, title, mask=False):
@@ -26,7 +27,7 @@ def confusion_rows(counts):
             {'Real':'Fissura','Predito fundo (0)':counts['FN'],'Predita fissura (1)':counts['TP']}]
 
 
-def overview(image, truth, pred, counts, metrics, method):
+def overview(image, truth, pred, counts, metrics):
     columns = st.columns(4)
     _image(columns[0],image,'Imagem RGB')
     _image(columns[1],truth,'Ground truth',True)
@@ -34,7 +35,6 @@ def overview(image, truth, pred, counts, metrics, method):
     _image(columns[3],error_map(truth,pred),'Verde: TP | Vermelho: FP | Azul: FN | Preto: TN')
     st.table(confusion_rows(counts))
     st.table([metrics])
-    st.json(method_parameters(method),expanded=False)
 
 
 def intermediate(stages, truth, pred):
@@ -84,27 +84,39 @@ def main():
     st.set_page_config(page_title='Inspetor Cracks-4K',layout='wide')
     st.title('Inspetor Cracks-4K')
     partition = st.sidebar.selectbox('Partição',list(PARTITIONS),format_func=PARTITIONS.get)
-    method = st.sidebar.selectbox('Método',list(METHODS),format_func=METHODS.get)
+    folder = RESULTS/partition
+    if not (folder/'configuration.json').is_file():
+        st.info('Esta partição ainda não foi processada.')
+        return
     try:
-        rows = rows_for(partition)
-        entries = [entry for entry in compatible_runs(partition) if entry['method']==method]
-        run = st.sidebar.selectbox('Resultado salvo para ordenar imagens',range(len(entries)+1),
-                                   format_func=lambda i:'Nenhum' if not i else (
-                                       entries[i-1]['folder'].name+('' if entries[i-1]['complete'] else ' (incompleto)')))
-        if run:
-            order = st.sidebar.selectbox('Ordenar por IoU',['Menor primeiro','Maior primeiro'])
-            scores = {row['id']:float(row['IoU']) for row in saved_rows(entries[run-1])
-                      if row['IoU'] not in ('',None)}
-            rows.sort(key=lambda row:(row['id'] not in scores,
-                                      scores.get(row['id'],0)*(1 if order=='Menor primeiro' else -1)))
+        config = json.loads((folder/'configuration.json').read_text(encoding='utf-8'))
+        metrics = json.loads((folder/'metrics.json').read_text(encoding='utf-8'))
+        st.subheader('Métricas globais')
+        st.caption(f"{config['processed_images']}/{config['expected_images']} imagens | {len(config['failures'])} falhas")
+        if not config['complete']:
+            st.warning('Resultados parciais.')
+        if metrics:
+            st.table([metrics['global']])
+            st.table(confusion_rows(metrics['counts']))
+        with (folder/'per_image.csv').open(encoding='utf-8',newline='') as stream:
+            saved = {row['id']:row for row in csv.DictReader(stream)}
         category = st.sidebar.selectbox('Categoria',('Todas','Positiva','Negativa'))
-        if category != 'Todas':
-            rows = [row for row in rows if row['category']==('positive' if category=='Positiva' else 'negative')]
-        if not rows:
-            st.info('Nenhuma imagem nesta seleção.')
+        query = st.sidebar.text_input('Buscar por ID').strip().casefold()
+        metric = st.sidebar.selectbox('Ordenar por',('ID',*METRICS))
+        ascending = st.sidebar.selectbox('Ordem',('Crescente','Decrescente')) == 'Crescente'
+        by_id = {row['id']:row for row in rows_for(partition) if row['id'] in saved
+                 and query in row['id'].casefold()
+                 and (category=='Todas' or row['category']==('positive' if category=='Positiva' else 'negative'))}
+        if not by_id:
+            st.info('Nenhuma máscara salva para esta seleção.')
             return
-        by_id = {row['id']:row for row in rows}
-        ids = list(by_id)
+        if metric == 'ID':
+            ids = sorted(by_id,reverse=not ascending)
+        else:
+            def sort_key(ident):
+                value = saved[ident][metric]
+                return (not value,float(value)*(1 if ascending else -1) if value else 0,ident)
+            ids = sorted(by_id,key=sort_key)
         if st.session_state.get('image_id') not in by_id:
             st.session_state['image_id'] = ids[0]
         position = ids.index(st.session_state['image_id'])
@@ -114,24 +126,20 @@ def main():
         following.button('Próxima',disabled=position==len(ids)-1,
                          on_click=lambda:st.session_state.update(image_id=ids[position+1]))
         ident = st.sidebar.selectbox('Imagem',ids,key='image_id')
-        row = by_id[ident]
-        image,truth,pred,stages,counts,metrics = inspect(row,method)
-        view,steps,compare = st.tabs(['Visão geral','Etapas intermediárias','Comparação'])
-        with view:
-            overview(image,truth,pred,counts,metrics,method)
-        with steps:
-            intermediate(stages,truth,pred)
-        with compare:
-            if st.checkbox('Comparar os dois métodos nesta imagem'):
-                other = next(key for key in METHODS if key != method)
-                _,_,other_pred,_,other_counts,other_metrics = inspect(row,other)
-                for column,(key,value,c,m) in zip(st.columns(2),(
-                        (method,pred,counts,metrics),(other,other_pred,other_counts,other_metrics))):
-                    column.subheader(METHODS[key])
-                    _image(column,value,'Predição',True)
-                    _image(column,error_map(truth,value),'Mapa de erros')
-                    column.table(confusion_rows(c))
-                    column.table([m])
+        row, record = by_id[ident], saved[ident]
+        if any(row[key] != record[key] for key in ('category','image_path','mask_path')):
+            raise ValueError('O registro salvo não corresponde ao split.')
+        image,truth = read_sample(row)
+        prediction = read_mask(folder,record)
+        counts = calculate_evaluation_counts(truth,prediction)
+        if any(counts[key] != int(record[key]) for key in counts):
+            raise ValueError('A máscara salva diverge das contagens por imagem.')
+        overview(image,truth,prediction,counts,calculate_metrics(counts))
+        if st.checkbox('Mostrar etapas intermediárias'):
+            calculated,stages = inspect_stages(row)
+            if not np.array_equal(calculated,prediction):
+                raise ValueError('As etapas recalculadas divergem da máscara salva.')
+            intermediate(stages,truth,prediction)
     except Exception as exc:
         st.error(f'Falha na inspeção: {exc}')
         with st.expander('Traceback completo'):

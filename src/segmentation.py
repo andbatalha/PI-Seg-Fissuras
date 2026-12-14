@@ -21,11 +21,11 @@ _PROPOSED_PARAMETERS = {
 }
 
 
-def method_parameters(method):
-    return deepcopy({BASELINE:_BASELINE_PARAMETERS, PROPOSED:_PROPOSED_PARAMETERS}[method])
+def method_parameters():
+    return deepcopy(_PROPOSED_PARAMETERS)
 
 
-def baseline(image):
+def seed_stages(image):
     params = _BASELINE_PARAMETERS
     gray = grayscale(image)
     smooth = gaussian(gray, params['sigma'])
@@ -63,49 +63,44 @@ def structural_selection(candidate, evidence, thresholds):
     return accepted[labels].astype(np.uint8), (areas,lengths,shared,support,structural,supported,accepted), labels
 
 
-def segment(image, method, return_intermediates=False):
+def segment(image, return_intermediates=False):
     """Segmenta RGB uint8 e entrega uma máscara uint8 com valores 0 e 1."""
-    if method not in METHODS:
-        raise ValueError(f'Método desconhecido: {method}')
-    seed, gray, smooth, otsu, contrast, candidate, threshold, contrast_threshold = baseline(image)
+    seed, gray, smooth, otsu, contrast, candidate, threshold, contrast_threshold = seed_stages(image)
     stages = [('grayscale','Escala de cinza',gray), ('gaussian','Gaussian σ=6',smooth),
               ('otsu_mask','Otsu escuro',otsu), ('contrast_mask','Contraste global',contrast),
               ('candidate_mask','Candidata antes do filtro de área',candidate)]
     diagnostics = {}
-    if method == BASELINE:
-        result = seed
-    else:
-        params = _PROPOSED_PARAMETERS
-        hysteresis = params['hysteresis']
-        level = min(int(threshold), int(np.ceil(contrast_threshold)) - 1)
-        delta = hysteresis['threshold_delta']
-        m5, m15 = [reconstruct(seed, smooth <= level+d, hysteresis['connectivity'], hysteresis['max_steps'])
-                   for d in (delta, 15)]
-        if np.any(m5 & ~m15):
-            raise ValueError('Violação de inclusão: M5 contém pixels ausentes de M15.')
-        q = m15 & ~m5
-        near = np.zeros_like(q)
-        distance = None
-        fallback = bool(q.any() and not m5.any())
-        allowed = m15 if fallback else m5
-        middle = allowed
-        if q.any() and not fallback:
-            distance = cv2.distanceTransform((~m5).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
-            near = q & (distance <= params['radius'])
-            allowed = m5 | near
-            middle = reconstruct(m5, allowed, 8)
-        median = median_evidence(image, params['median'])
-        result, details, labels = structural_selection(middle, median, params['selection'])
-        if return_intermediates:
-            diagnostics.update(components=details, component_labels=labels, fallback=fallback)
-            stages.append(('seed_mask','Sementes após o filtro de área',seed))
-            stages.extend((key+'_mask', title, mask.astype(np.uint8)) for key,title,mask in (
-                ('m5','Conservadora M5',m5), ('m15','Permissiva M15',m15), ('q','Acréscimos disponíveis Q',q),
-                ('near','Expansão próxima',near), ('allowed','Máscara permitida',allowed),
-                ('middle','Após controle espacial',middle), ('D','Evidência mediana D',median),
-                ('accepted','Componentes aceitos',result), ('rejected','Componentes rejeitados',middle & (result == 0))))
-            if distance is not None:
-                stages.append(('distance','Distância euclidiana até M5 em pixels',distance))
+    params = _PROPOSED_PARAMETERS
+    hysteresis = params['hysteresis']
+    level = min(int(threshold), int(np.ceil(contrast_threshold)) - 1)
+    delta = hysteresis['threshold_delta']
+    m5, m15 = [reconstruct(seed, smooth <= level+d, hysteresis['connectivity'], hysteresis['max_steps'])
+               for d in (delta, 15)]
+    if np.any(m5 & ~m15):
+        raise ValueError('Violação de inclusão: M5 contém pixels ausentes de M15.')
+    q = m15 & ~m5
+    near = np.zeros_like(q)
+    distance = None
+    fallback = bool(q.any() and not m5.any())
+    allowed = m15 if fallback else m5
+    middle = allowed
+    if q.any() and not fallback:
+        distance = cv2.distanceTransform((~m5).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+        near = q & (distance <= params['radius'])
+        allowed = m5 | near
+        middle = reconstruct(m5, allowed, 8)
+    median = median_evidence(image, params['median'])
+    result, details, labels = structural_selection(middle, median, params['selection'])
+    if return_intermediates:
+        diagnostics.update(components=details, component_labels=labels, fallback=fallback)
+        stages.append(('seed_mask','Sementes após o filtro de área',seed))
+        stages.extend((key+'_mask', title, mask.astype(np.uint8)) for key,title,mask in (
+            ('m5','Conservadora M5',m5), ('m15','Permissiva M15',m15), ('q','Acréscimos disponíveis Q',q),
+            ('near','Expansão próxima',near), ('allowed','Máscara permitida',allowed),
+            ('middle','Após controle espacial',middle), ('D','Evidência mediana D',median),
+            ('accepted','Componentes aceitos',result), ('rejected','Componentes rejeitados',middle & (result == 0))))
+        if distance is not None:
+            stages.append(('distance','Distância euclidiana até M5 em pixels',distance))
     if not return_intermediates:
         return result
     stages.append(('final_mask','Máscara final',result))
